@@ -1,0 +1,119 @@
+using System;
+using Civilization.Player;
+using Civilization.World;
+using UnityEngine;
+
+namespace Civilization.Monsters
+{
+    /// <summary>
+    /// Dragon boss behavior backed by decoupled dragon data.
+    /// </summary>
+    public sealed class DragonBoss : MonoBehaviour
+    {
+        private const float DefaultMaxHp = 200f;
+        private const float DefaultAttackDamage = 15f;
+        private const float AttackRange = 6f;
+        private const float AttackInterval = 2.5f;
+
+        [SerializeField] private DragonData data;
+        [SerializeField] private Renderer bossRenderer;
+        [SerializeField] private Collider bossCollider;
+
+        private PlayerState _playerState;
+        private Transform _playerTransform;
+        private float _attackTimer;
+
+        public DragonData Data => data;
+
+        private void Update()
+        {
+            if (data == null || data.IsDefeated)
+            {
+                return;
+            }
+
+            data.Position = transform.position;
+            if (_playerTransform == null || _playerState == null)
+            {
+                return;
+            }
+
+            float distanceSquared = (_playerTransform.position - transform.position).sqrMagnitude;
+            if (distanceSquared > AttackRange * AttackRange)
+            {
+                _attackTimer = 0f;
+                return;
+            }
+
+            _attackTimer += Time.deltaTime;
+            if (_attackTimer >= AttackInterval)
+            {
+                _attackTimer = 0f;
+                _playerState.Hunger = Mathf.Max(0f, _playerState.Hunger - data.AttackDamage);
+                Debug.Log(
+                    $"Dragon attacked for {data.AttackDamage} damage. Player hunger: {_playerState.Hunger}.",
+                    this);
+            }
+        }
+
+        /// <summary>
+        /// Initializes the dragon data and player target.
+        /// </summary>
+        public void Initialize(HexCoord siteHex, Vector3 position, ThirdPersonLandMover playerMover)
+        {
+            if (playerMover == null)
+            {
+                throw new ArgumentNullException(nameof(playerMover));
+            }
+
+            data = new DragonData
+            {
+                Id = Guid.NewGuid().ToString("N"),
+                SiteHex = siteHex,
+                CurrentHp = DefaultMaxHp,
+                MaxHp = DefaultMaxHp,
+                AttackDamage = DefaultAttackDamage,
+                IsDefeated = false,
+                Position = position
+            };
+            _playerTransform = playerMover.transform;
+            _playerState = playerMover.State;
+            _attackTimer = 0f;
+        }
+
+        /// <summary>
+        /// Reduces the dragon's HP and hides it when defeated.
+        /// </summary>
+        public void TakeDamage(float amount)
+        {
+            if (amount <= 0f || float.IsNaN(amount) || float.IsInfinity(amount))
+            {
+                throw new ArgumentOutOfRangeException(nameof(amount), "Damage must be finite and greater than zero.");
+            }
+
+            if (data == null || data.IsDefeated)
+            {
+                return;
+            }
+
+            data.CurrentHp = Mathf.Max(0f, data.CurrentHp - amount);
+            Debug.Log($"Dragon HP: {data.CurrentHp}/{data.MaxHp}.", this);
+
+            if (data.CurrentHp <= 0f)
+            {
+                data.IsDefeated = true;
+                if (bossRenderer != null)
+                {
+                    bossRenderer.enabled = false;
+                }
+
+                if (bossCollider != null)
+                {
+                    bossCollider.enabled = false;
+                }
+
+                Debug.Log("Dragon Boss defeated! Victory!", this);
+            }
+        }
+    }
+}

@@ -1,0 +1,250 @@
+using System.Collections.Generic;
+using Civilization.Clan;
+using Civilization.Core;
+using Civilization.Player;
+using UnityEngine;
+using UnityEngine.InputSystem;
+
+namespace Civilization.Building
+{
+    /// <summary>
+    /// Places primitive buildings and stores their data independently of their visuals.
+    /// </summary>
+    public sealed class BuildManager : MonoBehaviour
+    {
+        private const float HomeInteractionRange = 4f;
+        private const int HomeWoodCost = 10;
+        private const int WallWoodCost = 5;
+        private const int NpcHouseWoodCost = 15;
+
+        [SerializeField] private Transform playerTransform;
+        [SerializeField] private ThirdPersonLandMover playerMover;
+        [SerializeField] private PlayerGatherer playerGatherer;
+        [SerializeField] private NpcManager npcManager;
+        [SerializeField, Min(0.5f)] private float placementDistance = 3f;
+        [SerializeField] private bool freeBuildForTesting = true;
+
+        private readonly List<BuildingData> _buildings = new();
+        private readonly List<HomeBuilding> _homes = new();
+
+        /// <summary>
+        /// Gets the data for all buildings placed by this manager.
+        /// </summary>
+        public IReadOnlyList<BuildingData> Buildings => _buildings;
+
+        private void Awake()
+        {
+            if (playerTransform == null)
+            {
+                playerTransform = transform;
+            }
+
+            if (playerMover == null)
+            {
+                playerMover = GetComponent<ThirdPersonLandMover>();
+            }
+
+            if (playerGatherer == null)
+            {
+                playerGatherer = GetComponent<PlayerGatherer>();
+            }
+
+            if (npcManager == null)
+            {
+                npcManager = GetComponent<NpcManager>();
+            }
+
+            if (playerMover == null)
+            {
+                Debug.LogError("BuildManager requires a ThirdPersonLandMover reference.", this);
+            }
+
+            if (playerGatherer == null)
+            {
+                Debug.LogError("BuildManager requires a PlayerGatherer reference.", this);
+            }
+        }
+
+        private void Update()
+        {
+            if (playerMover == null || playerGatherer == null)
+            {
+                return;
+            }
+
+            Keyboard keyboard = Keyboard.current;
+            if (keyboard == null)
+            {
+                return;
+            }
+
+            if (keyboard.bKey.wasPressedThisFrame)
+            {
+                PlaceHome();
+            }
+
+            if (keyboard.vKey.wasPressedThisFrame)
+            {
+                PlaceWall();
+            }
+
+            if (keyboard.nKey.wasPressedThisFrame)
+            {
+                PlaceNpcHouse();
+            }
+
+            if (keyboard.fKey.wasPressedThisFrame)
+            {
+                EatAtNearestHome();
+            }
+        }
+
+        private void PlaceHome()
+        {
+            if (_homes.Count > 0)
+            {
+                Debug.LogWarning("Only one Home can be placed.", this);
+                return;
+            }
+
+            if (!freeBuildForTesting && !TryPayWood(HomeWoodCost))
+            {
+                return;
+            }
+
+            Vector3 forward = GetFlatForward();
+            Vector3 groundPosition = GetGroundPosition(forward);
+            Vector3 position = groundPosition + Vector3.up * 1.5f;
+            Quaternion rotation = Quaternion.LookRotation(forward, Vector3.up);
+
+            GameObject homeObject = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            homeObject.name = "Home";
+            homeObject.transform.SetPositionAndRotation(position, rotation);
+            homeObject.transform.localScale = new Vector3(4f, 3f, 4f);
+            homeObject.GetComponent<Renderer>().material.color = new Color(0.78f, 0.42f, 0.2f);
+
+            HomeBuilding home = homeObject.AddComponent<HomeBuilding>();
+            _homes.Add(home);
+            AddBuildingData(BuildingType.Home, homeObject.transform);
+        }
+
+        private void PlaceWall()
+        {
+            if (!TryPayWood(WallWoodCost))
+            {
+                return;
+            }
+
+            Vector3 forward = GetFlatForward();
+            Vector3 groundPosition = GetGroundPosition(forward);
+            Vector3 position = groundPosition + Vector3.up;
+            Quaternion rotation = Quaternion.LookRotation(forward, Vector3.up);
+
+            GameObject wallObject = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            wallObject.name = "Wall";
+            wallObject.transform.SetPositionAndRotation(position, rotation);
+            wallObject.transform.localScale = new Vector3(4f, 2f, 0.5f);
+            wallObject.GetComponent<Renderer>().material.color = new Color(0.48f, 0.49f, 0.5f);
+
+            AddBuildingData(BuildingType.Wall, wallObject.transform);
+        }
+
+        private void PlaceNpcHouse()
+        {
+            if (npcManager == null)
+            {
+                Debug.LogError("NPC House placement requires an NpcManager reference.", this);
+                return;
+            }
+
+            if (!freeBuildForTesting && !TryPayWood(NpcHouseWoodCost))
+            {
+                return;
+            }
+
+            Vector3 forward = GetFlatForward();
+            Vector3 groundPosition = GetGroundPosition(forward);
+            Vector3 position = groundPosition + Vector3.up * 1.25f;
+            Quaternion rotation = Quaternion.LookRotation(forward, Vector3.up);
+
+            GameObject houseObject = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            houseObject.name = "NPC House";
+            houseObject.transform.SetPositionAndRotation(position, rotation);
+            houseObject.transform.localScale = new Vector3(3f, 2.5f, 3f);
+            houseObject.GetComponent<Renderer>().material.color = new Color(0.35f, 0.62f, 0.55f);
+
+            AddBuildingData(BuildingType.NpcHouse, houseObject.transform);
+            npcManager.SpawnNpcsForHouse(position, playerMover.State.OwnerId);
+        }
+
+        private bool TryPayWood(int amount)
+        {
+            if (!playerGatherer.Inventory.TryConsume(ResourceType.Wood, amount))
+            {
+                Debug.LogWarning($"Not enough Wood to build. Required: {amount}.", this);
+                return false;
+            }
+
+            playerGatherer.Inventory.LogInventory();
+            return true;
+        }
+
+        private Vector3 GetFlatForward()
+        {
+            Vector3 forward = playerTransform.forward;
+            forward.y = 0f;
+
+            if (forward.sqrMagnitude < 0.001f)
+            {
+                return Vector3.forward;
+            }
+
+            return forward.normalized;
+        }
+
+        private Vector3 GetGroundPosition(Vector3 forward)
+        {
+            Vector3 groundPosition = playerTransform.position + forward * placementDistance;
+            groundPosition.y = playerTransform.position.y;
+            return groundPosition;
+        }
+
+        private void AddBuildingData(BuildingType type, Transform buildingTransform)
+        {
+            _buildings.Add(new BuildingData
+            {
+                Type = type,
+                Position = buildingTransform.position,
+                Rotation = buildingTransform.rotation,
+                OwnerId = playerMover.State.OwnerId
+            });
+        }
+
+        private void EatAtNearestHome()
+        {
+            HomeBuilding nearestHome = null;
+            float nearestDistanceSquared = HomeInteractionRange * HomeInteractionRange;
+
+            for (int i = 0; i < _homes.Count; i++)
+            {
+                HomeBuilding home = _homes[i];
+                if (home == null)
+                {
+                    continue;
+                }
+
+                float distanceSquared = (home.transform.position - playerTransform.position).sqrMagnitude;
+                if (distanceSquared <= nearestDistanceSquared)
+                {
+                    nearestDistanceSquared = distanceSquared;
+                    nearestHome = home;
+                }
+            }
+
+            if (nearestHome != null)
+            {
+                nearestHome.EatAtHome(playerMover.State);
+            }
+        }
+    }
+}
