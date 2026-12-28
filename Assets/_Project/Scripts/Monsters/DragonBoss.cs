@@ -25,6 +25,29 @@ namespace Civilization.Monsters
 
         public DragonData Data => data;
 
+        private void Awake()
+        {
+            if (bossRenderer == null)
+            {
+                bossRenderer = GetComponent<Renderer>();
+            }
+
+            if (bossCollider == null)
+            {
+                bossCollider = GetComponent<Collider>();
+            }
+
+            if (bossRenderer == null)
+            {
+                Debug.LogError("DragonBoss requires a Renderer component.", this);
+            }
+
+            if (bossCollider == null)
+            {
+                Debug.LogError("DragonBoss requires a Collider component.", this);
+            }
+        }
+
         private void Update()
         {
             if (data == null || data.IsDefeated)
