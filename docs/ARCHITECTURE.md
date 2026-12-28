@@ -10,10 +10,12 @@
 - Use C# events for communication between otherwise decoupled simulation and presentation systems.
 - Make resource transactions all-or-nothing: validate the complete cost before changing any resource amounts.
 
-## Wall construction
+## Home and wall construction
 
-Walls are not placed manually by the player. A successful land purchase automatically builds wall segments along the purchased hex's exposed edges. Do not charge additional resources for those walls beyond the land purchase cost. Avoid duplicate segments, and remove or omit shared interior edges as owned hexes join.
+A Home may only be placed when its target hex is owned by the player. Reject placement before charging any resources when the target hex is not owned.
+
+Walls are not placed manually by the player. Successfully placing a Home on owned land or purchasing a hex automatically builds perimeter segments along its exposed edges, without an additional resource charge beyond the Home or land purchase cost. Avoid duplicate segments, and remove shared interior walls as owned hexes join.
 
 ## Gameplay compatibility
 
-Preserve existing gameplay behavior during refactoring unless this document explicitly specifies a change. The automatic construction and shared-edge behavior above replace manual wall placement.
+Preserve existing gameplay behavior during refactoring unless this document explicitly specifies a change. The Home ownership restriction and automatic wall construction above replace unrestricted Home placement and manual wall placement.
