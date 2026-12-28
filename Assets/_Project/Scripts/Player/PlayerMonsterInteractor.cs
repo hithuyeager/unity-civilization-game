@@ -53,7 +53,7 @@ namespace Civilization.Player
         private void CaptureNearestMonster()
         {
             WildMonster nearestMonster = FindNearestMonster(out _);
-            if (nearestMonster == null)
+            if (nearestMonster == null || nearestMonster.IsDead)
             {
                 return;
             }
@@ -88,7 +88,7 @@ namespace Civilization.Player
                 }
 
                 WildMonster monster = hit.GetComponent<WildMonster>();
-                if (monster == null || monster.IsCaptured)
+                if (monster == null || monster.IsCaptured || monster.IsDead)
                 {
                     continue;
                 }
