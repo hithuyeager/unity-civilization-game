@@ -14,7 +14,6 @@ namespace Civilization.Building
     {
         private const float HomeInteractionRange = 4f;
         private const int HomeWoodCost = 10;
-        private const int WallWoodCost = 5;
         private const int NpcHouseWoodCost = 15;
 
         [SerializeField] private Transform playerTransform;
@@ -83,11 +82,6 @@ namespace Civilization.Building
                 PlaceHome();
             }
 
-            if (keyboard.vKey.wasPressedThisFrame)
-            {
-                PlaceWall();
-            }
-
             if (keyboard.nKey.wasPressedThisFrame)
             {
                 PlaceNpcHouse();
@@ -128,25 +122,28 @@ namespace Civilization.Building
             AddBuildingData(BuildingType.Home, homeObject.transform);
         }
 
-        private void PlaceWall()
+        /// <summary>
+        /// Creates a wall visual spanning the supplied hex edge.
+        /// </summary>
+        public static GameObject CreateWallSegment(Vector3 start, Vector3 end)
         {
-            if (!TryPayWood(WallWoodCost))
+            const float wallHeight = 2f;
+            const float wallThickness = 0.5f;
+            Vector3 direction = end - start;
+            float length = direction.magnitude;
+            if (length <= 0f)
             {
-                return;
+                throw new System.ArgumentException("Wall edge endpoints must be different.", nameof(end));
             }
 
-            Vector3 forward = GetFlatForward();
-            Vector3 groundPosition = GetGroundPosition(forward);
-            Vector3 position = groundPosition + Vector3.up;
-            Quaternion rotation = Quaternion.LookRotation(forward, Vector3.up);
-
             GameObject wallObject = GameObject.CreatePrimitive(PrimitiveType.Cube);
-            wallObject.name = "Wall";
-            wallObject.transform.SetPositionAndRotation(position, rotation);
-            wallObject.transform.localScale = new Vector3(4f, 2f, 0.5f);
+            wallObject.name = "Territory Wall";
+            wallObject.transform.SetPositionAndRotation(
+                (start + end) * 0.5f + Vector3.up * (wallHeight * 0.5f),
+                Quaternion.LookRotation(direction / length, Vector3.up));
+            wallObject.transform.localScale = new Vector3(wallThickness, wallHeight, length + wallThickness);
             wallObject.GetComponent<Renderer>().material.color = new Color(0.48f, 0.49f, 0.5f);
-
-            AddBuildingData(BuildingType.Wall, wallObject.transform);
+            return wallObject;
         }
 
         private void PlaceNpcHouse()

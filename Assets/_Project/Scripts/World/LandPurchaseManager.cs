@@ -1,3 +1,5 @@
+using System.Collections.Generic;
+using Civilization.Building;
 using Civilization.Core;
 using Civilization.Player;
 using UnityEngine;
@@ -10,12 +12,24 @@ namespace Civilization.World
     /// </summary>
     public sealed class LandPurchaseManager : MonoBehaviour
     {
+        private static readonly HexCoord[] HexNeighborDirections =
+        {
+            new HexCoord(1, 0),
+            new HexCoord(0, 1),
+            new HexCoord(-1, 1),
+            new HexCoord(-1, 0),
+            new HexCoord(0, -1),
+            new HexCoord(1, -1)
+        };
+
         [SerializeField] private HexGridManager gridManager;
         [SerializeField] private Transform playerTransform;
         [SerializeField] private PlayerGatherer playerGatherer;
         [SerializeField, Min(0)] private int goldCost = 10;
         [SerializeField, Min(0)] private int woodCost = 10;
         [SerializeField] private bool freeBuyForTesting = true;
+
+        private readonly Dictionary<string, GameObject> _wallSegmentsByEdge = new();
 
         private void OnValidate()
         {
@@ -134,10 +148,81 @@ namespace Civilization.World
 
             tile.IsOwned = true;
             tile.OwnerId = ownerId;
+            BuildWallsForHex(coord);
             Debug.Log(
                 $"Purchased hex {coord} for owner {ownerId}. Total owned hexes: {CountOwnedHexes()}.",
                 this);
             return true;
+        }
+
+        private void BuildWallsForHex(HexCoord coord)
+        {
+            Vector3 center = gridManager.HexToWorld(coord);
+            float radius = gridManager.HexRadius;
+
+            for (int edgeIndex = 0; edgeIndex < HexNeighborDirections.Length; edgeIndex++)
+            {
+                HexCoord neighborDirection = HexNeighborDirections[edgeIndex];
+                HexCoord neighborCoord = new HexCoord(
+                    coord.q + neighborDirection.q,
+                    coord.r + neighborDirection.r);
+                string edgeKey = GetEdgeKey(coord, neighborCoord);
+                bool neighborIsOwned =
+                    gridManager.Tiles.TryGetValue(neighborCoord, out HexTileData neighborTile) &&
+                    neighborTile.IsOwned;
+
+                if (neighborIsOwned)
+                {
+                    if (_wallSegmentsByEdge.TryGetValue(edgeKey, out GameObject sharedWall))
+                    {
+                        if (sharedWall != null)
+                        {
+                            Destroy(sharedWall);
+                        }
+
+                        _wallSegmentsByEdge.Remove(edgeKey);
+                    }
+
+                    continue;
+                }
+
+                if (_wallSegmentsByEdge.TryGetValue(edgeKey, out GameObject existingWall))
+                {
+                    if (existingWall != null)
+                    {
+                        continue;
+                    }
+
+                    _wallSegmentsByEdge.Remove(edgeKey);
+                }
+
+                float startAngle = edgeIndex * 60f * Mathf.Deg2Rad;
+                float endAngle = (edgeIndex + 1) * 60f * Mathf.Deg2Rad;
+                Vector3 start = center + new Vector3(
+                    Mathf.Cos(startAngle) * radius,
+                    0f,
+                    Mathf.Sin(startAngle) * radius);
+                Vector3 end = center + new Vector3(
+                    Mathf.Cos(endAngle) * radius,
+                    0f,
+                    Mathf.Sin(endAngle) * radius);
+
+                GameObject wall = BuildManager.CreateWallSegment(start, end);
+                wall.transform.SetParent(transform, true);
+                _wallSegmentsByEdge.Add(edgeKey, wall);
+            }
+        }
+
+        private static string GetEdgeKey(HexCoord first, HexCoord second)
+        {
+            if (first.q > second.q || (first.q == second.q && first.r > second.r))
+            {
+                HexCoord temp = first;
+                first = second;
+                second = temp;
+            }
+
+            return $"{first.q},{first.r}:{second.q},{second.r}";
         }
 
         private int CountOwnedHexes()
