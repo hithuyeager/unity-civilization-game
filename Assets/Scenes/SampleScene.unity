@@ -1067,8 +1067,8 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: f15f4bb878888cd4eb29be3463ef621e, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::Civilization.World.HexGridManager
-  hexRadius: 350
-  gridRadius: 3
+  hexRadius: 30
+  gridRadius: 6
   drawDebugGizmos: 1
   playerTransform: {fileID: 354706926}
 --- !u!4 &1486251848

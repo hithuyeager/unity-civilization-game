@@ -8,8 +8,8 @@ namespace Civilization.World
     /// </summary>
     public class HexGridManager : MonoBehaviour
     {
-        [SerializeField] private float hexRadius = 350f;
-        [SerializeField] private int gridRadius = 3;
+        [SerializeField] private float hexRadius = 30f;
+        [SerializeField] private int gridRadius = 6;
         [SerializeField] private bool drawDebugGizmos = true;
         [SerializeField] private Transform playerTransform;
 
