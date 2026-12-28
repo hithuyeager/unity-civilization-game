@@ -148,14 +148,55 @@ namespace Civilization.World
 
             tile.IsOwned = true;
             tile.OwnerId = ownerId;
-            BuildWallsForHex(coord);
+            if (!TryBuildWallsForOwnedHex(coord))
+            {
+                Debug.LogError($"Failed to build perimeter walls for purchased hex {coord}.", this);
+            }
+
             Debug.Log(
                 $"Purchased hex {coord} for owner {ownerId}. Total owned hexes: {CountOwnedHexes()}.",
                 this);
             return true;
         }
 
-        private void BuildWallsForHex(HexCoord coord)
+        /// <summary>
+        /// Finds the hex at a world position and reports whether it is owned.
+        /// </summary>
+        public bool TryGetOwnedHexAt(Vector3 worldPosition, out HexCoord coord)
+        {
+            if (gridManager == null)
+            {
+                Debug.LogError("Cannot check land ownership without a HexGridManager reference.", this);
+                coord = default;
+                return false;
+            }
+
+            coord = gridManager.WorldToHex(worldPosition);
+            return IsHexOwned(coord);
+        }
+
+        /// <summary>
+        /// Builds exposed-edge walls for an already-owned hex.
+        /// </summary>
+        public bool TryBuildWallsForOwnedHex(HexCoord coord)
+        {
+            if (!IsHexOwned(coord))
+            {
+                return false;
+            }
+
+            BuildWallSegmentsForHex(coord);
+            return true;
+        }
+
+        private bool IsHexOwned(HexCoord coord)
+        {
+            return gridManager != null &&
+                   gridManager.Tiles.TryGetValue(coord, out HexTileData tile) &&
+                   tile.IsOwned;
+        }
+
+        private void BuildWallSegmentsForHex(HexCoord coord)
         {
             Vector3 center = gridManager.HexToWorld(coord);
             float radius = gridManager.HexRadius;

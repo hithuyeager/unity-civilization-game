@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using Civilization.Clan;
 using Civilization.Core;
 using Civilization.Player;
+using Civilization.World;
 using UnityEngine;
 using UnityEngine.InputSystem;
 
@@ -20,6 +21,7 @@ namespace Civilization.Building
         [SerializeField] private ThirdPersonLandMover playerMover;
         [SerializeField] private PlayerGatherer playerGatherer;
         [SerializeField] private NpcManager npcManager;
+        [SerializeField] private LandPurchaseManager landPurchaseManager;
         [SerializeField, Min(0.5f)] private float placementDistance = 3f;
         [SerializeField] private bool freeBuildForTesting = true;
 
@@ -53,6 +55,11 @@ namespace Civilization.Building
                 npcManager = GetComponent<NpcManager>();
             }
 
+            if (landPurchaseManager == null)
+            {
+                landPurchaseManager = FindAnyObjectByType<LandPurchaseManager>();
+            }
+
             if (playerMover == null)
             {
                 Debug.LogError("BuildManager requires a ThirdPersonLandMover reference.", this);
@@ -61,6 +68,11 @@ namespace Civilization.Building
             if (playerGatherer == null)
             {
                 Debug.LogError("BuildManager requires a PlayerGatherer reference.", this);
+            }
+
+            if (landPurchaseManager == null)
+            {
+                Debug.LogError("BuildManager requires a LandPurchaseManager reference.", this);
             }
         }
 
@@ -101,13 +113,25 @@ namespace Civilization.Building
                 return;
             }
 
-            if (!freeBuildForTesting && !TryPayWood(HomeWoodCost))
+            if (landPurchaseManager == null)
             {
+                Debug.LogError("Cannot place a Home without a LandPurchaseManager reference.", this);
                 return;
             }
 
             Vector3 forward = GetFlatForward();
             Vector3 groundPosition = GetGroundPosition(forward);
+            if (!landPurchaseManager.TryGetOwnedHexAt(groundPosition, out HexCoord homeHex))
+            {
+                Debug.Log("Cannot place a Home on land not owned by the player.", this);
+                return;
+            }
+
+            if (!freeBuildForTesting && !TryPayWood(HomeWoodCost))
+            {
+                return;
+            }
+
             Vector3 position = groundPosition + Vector3.up * 1.5f;
             Quaternion rotation = Quaternion.LookRotation(forward, Vector3.up);
 
@@ -120,6 +144,11 @@ namespace Civilization.Building
             HomeBuilding home = homeObject.AddComponent<HomeBuilding>();
             _homes.Add(home);
             AddBuildingData(BuildingType.Home, homeObject.transform);
+
+            if (!landPurchaseManager.TryBuildWallsForOwnedHex(homeHex))
+            {
+                Debug.LogError($"Failed to build perimeter walls for owned hex {homeHex}.", this);
+            }
         }
 
         /// <summary>
