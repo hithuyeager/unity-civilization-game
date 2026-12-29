@@ -28,6 +28,7 @@ namespace Civilization.Clan
         private float _timer;
         private Vector3 _knownGate;
         private int _knownOwnedCount;
+        private int _carriedWood;
 
         private enum Phase { Waiting, ToNode, Gathering, ToHome }
 
@@ -82,7 +83,7 @@ namespace Civilization.Clan
                         int gathered = _targetNode.Gather(woodPerGather);
                         if (gathered > 0)
                         {
-                            _inventory.TryAdd(ItemIds.Wood, gathered);
+                            _carriedWood += gathered;
                         }
                     }
                     _phase = Phase.ToHome;
@@ -122,12 +123,29 @@ namespace Civilization.Clan
             }
             else
             {
+                if (_carriedWood > 0 && _inventory.TryAdd(ItemIds.Wood, _carriedWood))
+                {
+                    _carriedWood = 0;
+                }
+
+                if (_carriedWood > 0)
+                {
+                    _timer = 2f;
+                    return;
+                }
+
                 StartTrip();
             }
         }
 
         private void StartTrip()
         {
+            if (_carriedWood > 0)
+            {
+                Replan();
+                return;
+            }
+
             Vector3 origin = transform.position;
             var nodes = new List<ResourceNode>();
             foreach (ResourceNode node in FindObjectsByType<ResourceNode>(FindObjectsInactive.Exclude))
@@ -156,6 +174,16 @@ namespace Civilization.Clan
 
         private void Replan()
         {
+            if (_carriedWood > 0)
+            {
+                _phase = Phase.ToHome;
+                if (!TryPlan(HomePosition))
+                {
+                    _timer = 2f;
+                }
+                return;
+            }
+
             if (_phase == Phase.ToNode)
             {
                 if (_targetNode == null || !TryPlan(_targetNode.transform.position))
@@ -220,12 +248,71 @@ namespace Civilization.Clan
             if (found)
             {
                 _path.Add(goal);
+                if (_path.Count >= 2 && SegmentStaysOnSide(transform.position, _path[1], startInside))
+                {
+                    _path.RemoveAt(0);
+                }
             }
             else
             {
                 _path.Clear();
             }
             return found;
+        }
+
+        // Checks the straight XZ segment against every hex on the opposite side.
+        private bool SegmentStaysOnSide(Vector3 from, Vector3 to, bool inside)
+        {
+            float apothem = _grid.HexRadius * Mathf.Sqrt(3f) * 0.5f;
+            foreach (var pair in _grid.Tiles)
+            {
+                if (_land.IsHexOwned(pair.Key) == inside)
+                {
+                    continue;
+                }
+
+                if (SegmentIntersectsHex(from, to, _grid.HexToWorld(pair.Key), apothem))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private static bool SegmentIntersectsHex(Vector3 from, Vector3 to, Vector3 center, float apothem)
+        {
+            float x0 = from.x - center.x;
+            float z0 = from.z - center.z;
+            float dx = to.x - from.x;
+            float dz = to.z - from.z;
+            float halfSqrt3 = Mathf.Sqrt(3f) * 0.5f;
+            float tMin = 0f;
+            float tMax = 1f;
+            return ClipHexAxis(z0, dz, apothem, ref tMin, ref tMax)
+                && ClipHexAxis(x0 * halfSqrt3 + z0 * 0.5f, dx * halfSqrt3 + dz * 0.5f, apothem, ref tMin, ref tMax)
+                && ClipHexAxis(-x0 * halfSqrt3 + z0 * 0.5f, -dx * halfSqrt3 + dz * 0.5f, apothem, ref tMin, ref tMax);
+        }
+
+        private static bool ClipHexAxis(float start, float delta, float limit, ref float tMin, ref float tMax)
+        {
+            if (Mathf.Abs(delta) < 1e-6f)
+            {
+                return Mathf.Abs(start) <= limit;
+            }
+
+            float t1 = (-limit - start) / delta;
+            float t2 = (limit - start) / delta;
+            if (t1 > t2)
+            {
+                float swap = t1;
+                t1 = t2;
+                t2 = swap;
+            }
+
+            tMin = Mathf.Max(tMin, t1);
+            tMax = Mathf.Min(tMax, t2);
+            return tMin <= tMax;
         }
 
         // The gate sits on the edge shared by one owned and one unowned hex.
