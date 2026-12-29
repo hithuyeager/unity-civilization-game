@@ -1,4 +1,5 @@
-﻿using System.Collections.Generic;
+﻿using System;
+using System.Collections.Generic;
 using Civilization.Building;
 using Civilization.Core;
 using UnityEngine;
@@ -38,8 +39,16 @@ namespace Civilization.Player
         private float _lastObservedHealth;
         private bool _handlingDeath;
         private bool _isNearHome;
+        private Vector3 _dodgeDirection;
+        private float _dodgeSpeed;
+        private float _dodgeRemaining;
 
         public GameState State => state;
+
+        /// <summary>
+        /// Raised after the player is moved by death respawn or Home teleport.
+        /// </summary>
+        public event Action Teleported;
 
         /// <summary>
         /// Gets whether the player is currently casting a Home teleport.
@@ -132,6 +141,12 @@ namespace Civilization.Player
                 moveDir = forward * input.z + right * input.x;
             }
 
+            bool isDodging = _dodgeRemaining > 0f;
+            if (isDodging)
+            {
+                moveDir = _dodgeDirection;
+            }
+
             bool hasMovementInput = moveDir.sqrMagnitude > 0.001f;
             if (hasMovementInput)
             {
@@ -147,7 +162,7 @@ namespace Civilization.Player
                     _verticalVelocity = -2f;
                 }
 
-                if (kb.spaceKey.wasPressedThisFrame)
+                if (!isDodging && kb.spaceKey.wasPressedThisFrame)
                 {
                     _verticalVelocity = Mathf.Sqrt(jumpHeight * -2f * gravity);
                     state.SetEnergy(state.Energy - jumpEnergyCost);
@@ -159,12 +174,22 @@ namespace Civilization.Player
                 _verticalVelocity += gravity * Time.deltaTime;
             }
 
-            float energyRatio = state.Energy / state.MaxEnergy;
-            float speed = moveSpeed * (0.70f + 0.30f * energyRatio);
-            bool sprinting = kb.leftShiftKey.isPressed && hasMovementInput && state.Energy > 0f;
-            if (sprinting)
+            float speed;
+            bool sprinting = false;
+            if (isDodging)
             {
-                speed *= sprintMultiplier;
+                speed = _dodgeSpeed;
+                _dodgeRemaining = Mathf.Max(0f, _dodgeRemaining - Time.deltaTime);
+            }
+            else
+            {
+                float energyRatio = state.Energy / state.MaxEnergy;
+                speed = moveSpeed * (0.70f + 0.30f * energyRatio);
+                sprinting = kb.leftShiftKey.isPressed && hasMovementInput && state.Energy > 0f;
+                if (sprinting)
+                {
+                    speed *= sprintMultiplier;
+                }
             }
 
             Vector3 positionBeforeMove = transform.position;
@@ -185,6 +210,77 @@ namespace Civilization.Player
             }
 
             AdvanceHomeTeleportCast();
+        }
+
+        /// <summary>
+        /// Gets the current camera-relative movement direction, or facing if there is no input.
+        /// </summary>
+        public Vector3 GetDodgeDirection()
+        {
+            Vector3 input = Vector3.zero;
+            Keyboard kb = Keyboard.current;
+            if (kb != null)
+            {
+                float horizontal = 0f;
+                float vertical = 0f;
+                if (kb.aKey.isPressed || kb.leftArrowKey.isPressed) horizontal -= 1f;
+                if (kb.dKey.isPressed || kb.rightArrowKey.isPressed) horizontal += 1f;
+                if (kb.wKey.isPressed || kb.upArrowKey.isPressed) vertical += 1f;
+                if (kb.sKey.isPressed || kb.downArrowKey.isPressed) vertical -= 1f;
+                input = new Vector3(horizontal, 0f, vertical);
+                if (input.sqrMagnitude > 1f)
+                {
+                    input.Normalize();
+                }
+            }
+
+            Vector3 direction = input;
+            if (cameraPivot != null)
+            {
+                Vector3 forward = cameraPivot.forward;
+                Vector3 right = cameraPivot.right;
+                forward.y = 0f;
+                right.y = 0f;
+                forward.Normalize();
+                right.Normalize();
+                direction = forward * input.z + right * input.x;
+            }
+
+            if (direction.sqrMagnitude < 0.001f)
+            {
+                direction = transform.forward;
+                direction.y = 0f;
+            }
+
+            return direction.sqrMagnitude > 0.001f ? direction.normalized : Vector3.forward;
+        }
+
+        /// <summary>
+        /// Starts a short collision-checked dodge in the supplied horizontal direction.
+        /// </summary>
+        public void StartDodge(Vector3 direction, float speed, float duration)
+        {
+            if (duration <= 0f || speed <= 0f)
+            {
+                return;
+            }
+
+            direction.y = 0f;
+            if (direction.sqrMagnitude < 0.0001f)
+            {
+                direction = transform.forward;
+                direction.y = 0f;
+            }
+
+            if (direction.sqrMagnitude < 0.0001f)
+            {
+                direction = Vector3.forward;
+            }
+
+            _dodgeDirection = direction.normalized;
+            _dodgeSpeed = speed;
+            _dodgeRemaining = duration;
+            transform.rotation = Quaternion.LookRotation(_dodgeDirection);
         }
 
         private void CancelHomeTeleportIfMoved(Vector3 movementDisplacement, bool jumpedThisFrame)
@@ -316,6 +412,7 @@ namespace Civilization.Player
 
             _verticalVelocity = 0f;
             state.Position = position;
+            Teleported?.Invoke();
         }
 
         private void HandleDeath()

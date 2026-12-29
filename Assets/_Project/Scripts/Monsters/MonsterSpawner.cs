@@ -1,5 +1,6 @@
 using System;
 using UnityEngine;
+using UnityEngine.InputSystem;
 
 namespace Civilization.Monsters
 {
@@ -24,6 +25,26 @@ namespace Civilization.Monsters
         [SerializeField, Min(0f)] private float roamingRadius = 3f;
         [SerializeField, Min(0f)] private float minimumPlayerSpawnDistance = 25f;
         [SerializeField, Min(0f)] private float spawnBoundaryPadding = 5f;
+
+        [Header("Dog (wolf) combat")]
+        [SerializeField, Min(0f)] private float dogAttackDamage = 10f;
+        [SerializeField, Min(0.01f)] private float dogWindUpSeconds = 0.8f;
+        [SerializeField, Min(0f)] private float dogAttackRange = 2.5f;
+        [SerializeField, Min(0f)] private float dogChaseRange = 12f;
+        [SerializeField, Min(0f)] private float dogGiveUpRange = 18f;
+        [SerializeField, Min(0f)] private float dogChaseSpeedMultiplier = 1.8f;
+        [SerializeField, Min(0f)] private float dogAttackCooldownSeconds = 0.6f;
+
+#if UNITY_EDITOR
+        private void Update()
+        {
+            Keyboard keyboard = Keyboard.current;
+            if (keyboard != null && keyboard.f4Key.wasPressedThisFrame)
+            {
+                SpawnDogNearPlayerForTesting();
+            }
+        }
+#endif
 
         private void Start()
         {
@@ -78,7 +99,9 @@ namespace Civilization.Monsters
 
             for (int i = 0; i < SpawnCount; i++)
             {
-                MonsterSpecies species = SpawnableSpecies[UnityEngine.Random.Range(0, SpawnableSpecies.Length)];
+                MonsterSpecies species = i == 0
+                    ? MonsterSpecies.Dog
+                    : SpawnableSpecies[UnityEngine.Random.Range(0, SpawnableSpecies.Length)];
                 Vector3 spawnPosition = ChooseSpawnPosition(
                     planeBounds,
                     minX,
@@ -174,6 +197,51 @@ namespace Civilization.Monsters
 
             WildMonster monster = monsterObject.AddComponent<WildMonster>();
             monster.Initialize(species, maxHp, roamingRadius, playerTransform, planeBounds);
+            monster.ConfigureDogCombat(
+                dogAttackDamage,
+                dogWindUpSeconds,
+                dogAttackRange,
+                dogChaseRange,
+                dogGiveUpRange,
+                dogChaseSpeedMultiplier,
+                dogAttackCooldownSeconds);
         }
+
+#if UNITY_EDITOR
+        /// <summary>
+        /// Spawns an Editor-only test Dog a short distance in front of the player.
+        /// </summary>
+        public void SpawnDogNearPlayerForTesting()
+        {
+            if (playerTransform == null)
+            {
+                playerTransform = transform;
+            }
+
+            GameObject plane = GameObject.Find("Plane (1)");
+            Renderer planeRenderer = plane != null ? plane.GetComponent<Renderer>() : null;
+            if (planeRenderer == null)
+            {
+                Debug.LogWarning("Cannot spawn a test Dog without Plane (1).", this);
+                return;
+            }
+
+            Bounds planeBounds = planeRenderer.bounds;
+            float padding = Mathf.Max(0f, spawnBoundaryPadding);
+            Vector3 forward = playerTransform.forward;
+            forward.y = 0f;
+            if (forward.sqrMagnitude < 0.001f)
+            {
+                forward = Vector3.forward;
+            }
+
+            Vector3 position = playerTransform.position + forward.normalized * 6f;
+            position.x = Mathf.Clamp(position.x, planeBounds.min.x + padding, planeBounds.max.x - padding);
+            position.z = Mathf.Clamp(position.z, planeBounds.min.z + padding, planeBounds.max.z - padding);
+            position.y = planeBounds.max.y;
+            SpawnMonster(MonsterSpecies.Dog, position, planeBounds);
+            Debug.Log("Spawned an Editor-only test Dog near the player (F4).", this);
+        }
+#endif
     }
 }

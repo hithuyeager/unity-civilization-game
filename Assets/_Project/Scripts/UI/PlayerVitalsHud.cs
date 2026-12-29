@@ -208,7 +208,7 @@ namespace Civilization.UI
                     _readoutStyle);
             }
 #if UNITY_EDITOR
-            GUI.Label(new Rect(20f, 202f, 420f, 22f), "F1: damage Health   F2: drain Energy   F3: refill both", _readoutStyle);
+            GUI.Label(new Rect(20f, 202f, 520f, 22f), "F1: damage Health   F2: drain Energy   F3: refill both   F4: spawn test Dog", _readoutStyle);
 #endif
 
             if (_helpVisible)
@@ -223,8 +223,9 @@ namespace Civilization.UI
                     "E - Gather a nearby node\n" +
                     "1 - Use Berries\n" +
                     "2 - Use Healing Herb\n" +
-                    "J - Attack monster\n" +
-                    "C - Defeat nearby monster\n" +
+                    "J - Melee combo (3 hits)\n" +
+                    "Q - Dodge (20 Energy)\n" +
+                    "C - Capture weakened monster\n" +
                     "T - Teleport Home\n" +
                     "F - Restore near Home",
                     _readoutStyle);

@@ -347,6 +347,7 @@ GameObject:
   - component: {fileID: 354706930}
   - component: {fileID: 354706932}
   - component: {fileID: 354706933}
+  - component: {fileID: 354706934}
   m_Layer: 0
   m_Name: player
   m_TagString: Untagged
@@ -587,6 +588,13 @@ MonoBehaviour:
   roamingRadius: 3
   minimumPlayerSpawnDistance: 25
   spawnBoundaryPadding: 5
+  dogAttackDamage: 10
+  dogWindUpSeconds: 0.8
+  dogAttackRange: 2.5
+  dogChaseRange: 12
+  dogGiveUpRange: 18
+  dogChaseSpeedMultiplier: 1.8
+  dogAttackCooldownSeconds: 0.6
 --- !u!114 &354706932
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -612,6 +620,28 @@ MonoBehaviour:
   m_Name:
   m_EditorClassIdentifier: Assembly-CSharp::Civilization.UI.PlayerVitalsHud
   playerMover: {fileID: 0}
+--- !u!114 &354706934
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 354706920}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: fb649c3c8ecd43eca0b425af45fa72ee, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::Civilization.Player.PlayerCombat
+  firstHitDamage: 20
+  secondHitDamage: 20
+  thirdHitDamage: 35
+  attackRange: 4
+  comboResetSeconds: 0.8
+  dodgeEnergyCost: 20
+  dodgeSpeed: 20
+  dodgeDuration: 0.18
+  dodgeInvulnerabilitySeconds: 0.3
+  dodgeCooldownSeconds: 0.8
 --- !u!1 &410087039
 GameObject:
   m_ObjectHideFlags: 0
