@@ -15,6 +15,7 @@ namespace Civilization.UI
         private static readonly Color BarBackground = new(0.12f, 0.12f, 0.12f, 0.9f);
 
         [SerializeField] private ThirdPersonLandMover playerMover;
+        [SerializeField] private Civilization.Building.BuildManager buildManager;
 
         private GameState _state;
         private PlayerGatherer _playerGatherer;
@@ -40,6 +41,10 @@ namespace Civilization.UI
 
             _state = playerMover.State;
             _playerGatherer = playerMover.GetComponent<PlayerGatherer>();
+            if (buildManager == null)
+            {
+                buildManager = playerMover.GetComponent<Civilization.Building.BuildManager>();
+            }
             if (_playerGatherer == null)
             {
                 Debug.LogError("PlayerVitalsHud requires a PlayerGatherer to display consumable counts.", this);
@@ -118,7 +123,16 @@ namespace Civilization.UI
                     _readoutStyle);
             }
 
-            float homeStatusY = 130f;
+            if (_state != null)
+            {
+                int houseCount = buildManager != null ? buildManager.NpcHouseCount : 0;
+                GUI.Label(
+                    new Rect(20f, 128f, 260f, 22f),
+                    $"Clan Level: {_state.ClanLevel}   Houses: {houseCount}/{_state.ClanLevel}",
+                    _readoutStyle);
+            }
+
+            float homeStatusY = 154f;
             if (playerMover.IsHomeTeleportCasting)
             {
                 GUI.Label(

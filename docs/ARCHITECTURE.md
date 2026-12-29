@@ -53,6 +53,21 @@
 - Do not place walls manually. Home placement and successful land purchases automatically rebuild perimeter walls: clear previous wall instances first, create walls only along exposed edges, and remove shared interior walls between owned hexes.
 - Keep a gate in the outer perimeter. The player and friendly NPCs can pass through it; monsters cannot. Filter player/NPC collisions with the gate and prevent monsters from crossing perimeter colliders.
 
+## Clan levels and NPC houses
+
+- The clan starts at level `1` and has a maximum level of `3`. Clan level is stored in `GameState`.
+- Level `2` requires `2` owned hexes and `20` Wood. Level `3` requires `4` owned hexes and `40` Wood. These requirements are Inspector-editable on `BuildManager`.
+- Press `U` to attempt a clan upgrade. All Wood costs use `PlayerInventory.Spend` and are skipped when `freeBuildForTesting` is enabled.
+- The NPC house limit is equal to the current clan level. Press `N` to place an NPC house on owned land. Houses cost `15` Wood and use the all-or-nothing `Spend` transaction; the cost is skipped with `freeBuildForTesting`.
+- Each house creates exactly one female gatherer and one male NPC. The male is idle. The female gathers Wood from the nearest available node, waits briefly, and repeats.
+- Gatherers route through the territory gate and between the gate and Home rather than crossing perimeter walls. When gathering outside owned land, they travel from the gate to the node and return from the node through the gate.
+
+## NPC save data
+
+- The versioned JSON save stores `ClanLevel` and the serialized world positions of placed NPC houses.
+- Loading rebuilds only the saved houses and spawns each house's two NPCs once. Existing house/NPC visuals are cleared before restoration to prevent duplicates.
+- Older saves that do not contain these fields load as clan level `1` with zero NPC houses.
+
 ## Compatibility
 
 Preserve existing gameplay behavior during refactoring except where the rules above explicitly define a change.

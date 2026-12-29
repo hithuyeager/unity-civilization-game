@@ -19,9 +19,11 @@ namespace Civilization.Player
     {
         public List<InventoryStack> Inventory = new();
         public List<HexCoord> OwnedHexes = new();
+        public List<Vector3> NpcHousePositions = new();
         public Vector3 HomePosition;
         public bool HasHome;
         public bool DragonDefeated;
+        public int ClanLevel = 1;
 
         public int Currency;
 
@@ -189,6 +191,13 @@ namespace Civilization.Player
             {
                 OwnedHexes = new List<HexCoord>();
             }
+
+            if (NpcHousePositions == null)
+            {
+                NpcHousePositions = new List<Vector3>();
+            }
+
+            ClanLevel = Mathf.Clamp(ClanLevel, 1, 3);
 
             if (!IsValidMaximum(maxHealth))
             {

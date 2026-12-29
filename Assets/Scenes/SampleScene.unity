@@ -544,7 +544,7 @@ MonoBehaviour:
   npcManager: {fileID: 1486251850}
   landPurchaseManager: {fileID: 0}
   placementDistance: 3
-  freeBuildForTesting: 1
+  freeBuildForTesting: 0
 --- !u!114 &354706929
 MonoBehaviour:
   m_ObjectHideFlags: 0

@@ -14,5 +14,6 @@ namespace Civilization.Clan
         public Vector3 Position;
         public ulong OwnerId;
         public string CurrentJob = "None";
+        public bool IsFemale;
     }
 }

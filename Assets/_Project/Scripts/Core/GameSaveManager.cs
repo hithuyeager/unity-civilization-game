@@ -43,6 +43,8 @@ namespace Civilization.Core
             public bool HasHome;
             public bool DragonDefeated;
             public int Currency;
+            public int ClanLevel = 1;
+            public List<Vector3> NpcHousePositions = new();
         }
 
         private enum SaveReadResult
@@ -340,7 +342,11 @@ namespace Civilization.Core
                 HomePosition = state.HomePosition,
                 HasHome = state.HasHome,
                 DragonDefeated = state.DragonDefeated,
-                Currency = state.Currency
+                Currency = state.Currency,
+                ClanLevel = Mathf.Clamp(state.ClanLevel, 1, 3),
+                NpcHousePositions = state.NpcHousePositions != null
+                    ? new List<Vector3>(state.NpcHousePositions)
+                    : new List<Vector3>()
             };
         }
 
@@ -365,7 +371,11 @@ namespace Civilization.Core
                 HomePosition = savedState.HomePosition,
                 HasHome = savedState.HasHome,
                 DragonDefeated = savedState.DragonDefeated,
-                Currency = savedState.Currency
+                Currency = savedState.Currency,
+                ClanLevel = savedState.ClanLevel >= 1 ? Mathf.Clamp(savedState.ClanLevel, 1, 3) : 1,
+                NpcHousePositions = savedState.NpcHousePositions != null
+                    ? new List<Vector3>(savedState.NpcHousePositions)
+                    : new List<Vector3>()
             };
             state.EnsureInitialized();
             state.SetMaxHealth(savedState.MaxHealth);
@@ -380,10 +390,27 @@ namespace Civilization.Core
             if (state == null ||
                 state.Inventory == null ||
                 state.OwnedHexes == null ||
+                state.NpcHousePositions == null ||
                 !IsFinite(state.Position) ||
                 !IsFinite(state.HomePosition))
             {
                 return false;
+            }
+
+            if (state.ClanLevel < 1 || state.ClanLevel > 3)
+            {
+                return false;
+            }
+
+            var uniqueHousePositions = new HashSet<Vector3>();
+            foreach (Vector3 housePosition in state.NpcHousePositions)
+            {
+                if (!IsFinite(housePosition) ||
+                    !uniqueHousePositions.Add(housePosition) ||
+                    uniqueHousePositions.Count > state.ClanLevel)
+                {
+                    return false;
+                }
             }
 
             if (_playerGatherer == null || _playerGatherer.ItemDefinitions == null)
@@ -433,6 +460,16 @@ namespace Civilization.Core
             {
                 HexCoord homeHex = _gridManager.WorldToHex(state.HomePosition);
                 if (!_gridManager.Tiles.ContainsKey(homeHex) || !state.OwnedHexes.Contains(homeHex))
+                {
+                    return false;
+                }
+            }
+
+            foreach (Vector3 housePosition in state.NpcHousePositions)
+            {
+                HexCoord houseHex = _gridManager.WorldToHex(housePosition);
+                if (!_gridManager.Tiles.ContainsKey(houseHex) ||
+                    !state.OwnedHexes.Contains(houseHex))
                 {
                     return false;
                 }
@@ -544,6 +581,9 @@ namespace Civilization.Core
             state.HasHome = loadedState.HasHome;
             state.DragonDefeated = loadedState.DragonDefeated;
             state.Currency = loadedState.Currency;
+            state.ClanLevel = Mathf.Clamp(loadedState.ClanLevel, 1, 3);
+            state.NpcHousePositions.Clear();
+            state.NpcHousePositions.AddRange(loadedState.NpcHousePositions);
             state.SetMaxHealth(loadedState.MaxHealth);
             state.SetMaxEnergy(loadedState.MaxEnergy);
             state.SetEnergy(loadedState.Energy);
@@ -564,6 +604,8 @@ namespace Civilization.Core
             state.SetHealth(state.MaxHealth);
             state.SetEnergy(state.MaxEnergy);
             state.Currency = 0;
+            state.ClanLevel = 1;
+            state.NpcHousePositions.Clear();
         }
 
         private void RestoreWorld()
@@ -576,6 +618,7 @@ namespace Civilization.Core
             }
 
             _buildManager.RestoreHomeFromState(state);
+            _buildManager.RestoreNpcHousesFromState(state);
             _dragonSpawner.RestoreDragonState(state.DragonDefeated);
         }
 
@@ -594,6 +637,7 @@ namespace Civilization.Core
 
             _landPurchaseManager.RestoreFromState(state);
             _buildManager.RestoreHomeFromState(state);
+            _buildManager.RestoreNpcHousesFromState(state);
             _dragonSpawner.RestoreDragonState(false);
         }
 

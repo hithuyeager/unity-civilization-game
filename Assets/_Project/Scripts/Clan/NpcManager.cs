@@ -1,3 +1,6 @@
+using Civilization.Building;
+using Civilization.Player;
+using Civilization.World;
 using System.Collections.Generic;
 using UnityEngine;
 
@@ -14,6 +17,9 @@ namespace Civilization.Clan
         private readonly List<NpcData> _npcs = new();
         private readonly List<GameObject> _npcObjects = new();
         private int _nextNpcId = 1;
+        private LandPurchaseManager _landPurchaseManager;
+        private BuildManager _buildManager;
+        private PlayerInventory _playerInventory;
 
         /// <summary>
         /// Raised when a friendly NPC visual has been created.
@@ -35,6 +41,17 @@ namespace Civilization.Clan
         /// </summary>
         public bool NpcsUnlocked { get; private set; }
 
+        private void Awake()
+        {
+            _landPurchaseManager = FindAnyObjectByType<LandPurchaseManager>();
+            _buildManager = GetComponent<BuildManager>();
+            PlayerGatherer gatherer = GetComponent<PlayerGatherer>();
+            if (gatherer != null)
+            {
+                _playerInventory = gatherer.Inventory;
+            }
+        }
+
         /// <summary>
         /// Unlocks NPCs and creates two NPCs near the specified house.
         /// </summary>
@@ -44,22 +61,37 @@ namespace Civilization.Clan
             SpawnNpc(
                 housePosition + new Vector3(-2.25f, NpcCenterOffsetFromHouse, 0f),
                 ownerId,
-                new Color(0.2f, 0.75f, 0.9f));
+                new Color(0.2f, 0.75f, 0.9f),
+                true,
+                housePosition);
             SpawnNpc(
                 housePosition + new Vector3(2.25f, NpcCenterOffsetFromHouse, 0f),
                 ownerId,
-                new Color(0.95f, 0.55f, 0.2f));
+                new Color(0.95f, 0.55f, 0.2f),
+                false,
+                housePosition);
 
             Debug.Log($"NPCs unlocked. Total NPC count: {_npcs.Count}.", this);
         }
 
-        private void SpawnNpc(Vector3 position, ulong ownerId, Color color)
+        private void SpawnNpc(
+            Vector3 position,
+            ulong ownerId,
+            Color color,
+            bool isFemale,
+            Vector3 housePosition)
         {
             GameObject npcObject = GameObject.CreatePrimitive(PrimitiveType.Capsule);
-            npcObject.name = $"NPC {_nextNpcId}";
+            npcObject.name = isFemale ? $"Female Gatherer {_nextNpcId}" : $"Male NPC {_nextNpcId}";
             npcObject.transform.position = position;
             npcObject.transform.localScale = Vector3.one * NpcScale;
             npcObject.GetComponent<Renderer>().material.color = color;
+
+            if (isFemale)
+            {
+                NpcGatherer gatherer = npcObject.AddComponent<NpcGatherer>();
+                gatherer.Initialize(housePosition, _landPurchaseManager, _buildManager, _playerInventory);
+            }
 
             _npcs.Add(new NpcData
             {
@@ -67,12 +99,33 @@ namespace Civilization.Clan
                 Name = npcObject.name,
                 Position = position,
                 OwnerId = ownerId,
-                CurrentJob = "None"
+                CurrentJob = isFemale ? "Gathering Wood" : "Idle",
+                IsFemale = isFemale
             });
 
             _npcObjects.Add(npcObject);
             NpcSpawned?.Invoke(npcObject);
             _nextNpcId++;
+        }
+
+        /// <summary>
+        /// Removes existing NPC visuals and state records before rebuilding a save.
+        /// </summary>
+        public void ClearNpcs()
+        {
+            foreach (GameObject npcObject in _npcObjects)
+            {
+                if (npcObject != null)
+                {
+                    npcObject.SetActive(false);
+                    Destroy(npcObject);
+                }
+            }
+
+            _npcObjects.Clear();
+            _npcs.Clear();
+            _nextNpcId = 1;
+            NpcsUnlocked = false;
         }
     }
 }

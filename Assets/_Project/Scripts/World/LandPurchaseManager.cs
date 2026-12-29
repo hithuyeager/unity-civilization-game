@@ -251,6 +251,21 @@ namespace Civilization.World
         }
 
         /// <summary>
+        /// Gets the world position of the territory gate when it has been rebuilt.
+        /// </summary>
+        public bool TryGetGatePosition(out Vector3 gatePosition)
+        {
+            if (_gateCollider != null)
+            {
+                gatePosition = _gateCollider.transform.position;
+                return true;
+            }
+
+            gatePosition = default;
+            return false;
+        }
+
+        /// <summary>
         /// Claims a valid hex for the first Home without charging land-purchase costs.
         /// </summary>
         public bool TryClaimHexForHome(HexCoord coord, ulong ownerId)
@@ -397,7 +412,10 @@ namespace Civilization.World
             return false;
         }
 
-        private bool IsHexOwned(HexCoord coord)
+        /// <summary>
+        /// Returns whether the supplied hex is owned.
+        /// </summary>
+        public bool IsHexOwned(HexCoord coord)
         {
             return gridManager != null &&
                    gridManager.Tiles.TryGetValue(coord, out HexTileData tile) &&

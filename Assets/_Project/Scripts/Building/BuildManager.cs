@@ -14,8 +14,6 @@ namespace Civilization.Building
     public sealed class BuildManager : MonoBehaviour
     {
         private const int HomeWoodCost = 10;
-        private const int NpcHouseWoodCost = 15;
-
         [SerializeField] private Transform playerTransform;
         [SerializeField] private ThirdPersonLandMover playerMover;
         [SerializeField] private PlayerGatherer playerGatherer;
@@ -23,6 +21,11 @@ namespace Civilization.Building
         [SerializeField] private LandPurchaseManager landPurchaseManager;
         [SerializeField, Min(0.5f)] private float placementDistance = 3f;
         [SerializeField] private bool freeBuildForTesting = true;
+        [SerializeField, Min(0)] private int npcHouseWoodCost = 15;
+        [SerializeField, Min(1)] private int level2OwnedHexes = 2;
+        [SerializeField, Min(0)] private int level2WoodCost = 20;
+        [SerializeField, Min(1)] private int level3OwnedHexes = 4;
+        [SerializeField, Min(0)] private int level3WoodCost = 40;
 
         private readonly List<BuildingData> _buildings = new();
         private readonly List<HomeBuilding> _homes = new();
@@ -37,6 +40,25 @@ namespace Civilization.Building
         /// Gets the single Home managed by this player.
         /// </summary>
         public HomeBuilding Home => _homes.Count > 0 ? _homes[0] : null;
+
+        /// <summary>
+        /// Gets the number of placed NPC houses.
+        /// </summary>
+        public int NpcHouseCount
+        {
+            get
+            {
+                int count = 0;
+                foreach (BuildingData building in _buildings)
+                {
+                    if (building.Type == BuildingType.NpcHouse)
+                    {
+                        count++;
+                    }
+                }
+                return count;
+            }
+        }
 
         private void Awake()
         {
@@ -111,6 +133,11 @@ namespace Civilization.Building
             if (keyboard.nKey.wasPressedThisFrame)
             {
                 PlaceNpcHouse();
+            }
+
+            if (keyboard.uKey.wasPressedThisFrame)
+            {
+                TryUpgradeClan();
             }
         }
 
@@ -199,6 +226,76 @@ namespace Civilization.Building
             AddBuildingData(BuildingType.Home, homeObject.transform);
         }
 
+        /// <summary>
+        /// Recreates NPC houses and NPC pairs from saved positions without charging resources.
+        /// </summary>
+        public void RestoreNpcHousesFromState(GameState gameState)
+        {
+            if (gameState == null)
+            {
+                throw new System.ArgumentNullException(nameof(gameState));
+            }
+
+            _buildings.RemoveAll(building => building.Type == BuildingType.NpcHouse);
+
+            if (npcManager == null)
+            {
+                Debug.LogError("Cannot restore NPC houses without an NpcManager reference.", this);
+                return;
+            }
+
+            npcManager.ClearNpcs();
+            for (int i = transform.childCount - 1; i >= 0; i--)
+            {
+                Transform child = transform.GetChild(i);
+                if (child.name == "NPC House")
+                {
+                    child.gameObject.SetActive(false);
+                    Destroy(child.gameObject);
+                }
+            }
+
+            GameObject[] existingHouses = GameObject.FindGameObjectsWithTag("Untagged");
+            foreach (GameObject existingHouse in existingHouses)
+            {
+                if (existingHouse != null &&
+                    existingHouse.name == "NPC House" &&
+                    existingHouse.transform.parent == null)
+                {
+                    existingHouse.SetActive(false);
+                    Destroy(existingHouse);
+                }
+            }
+
+            gameState.EnsureInitialized();
+            var uniquePositions = new HashSet<Vector3>();
+            int restoreLimit = Mathf.Clamp(gameState.ClanLevel, 1, 3);
+            foreach (Vector3 savedPosition in gameState.NpcHousePositions)
+            {
+                if (NpcHouseCount >= restoreLimit ||
+                    !IsFinite(savedPosition) ||
+                    !uniquePositions.Add(savedPosition))
+                {
+                    continue;
+                }
+
+                Quaternion rotation = Quaternion.identity;
+                GameObject houseObject = CreateNpcHouseObject(savedPosition, rotation);
+                AddBuildingData(BuildingType.NpcHouse, houseObject.transform);
+                npcManager.SpawnNpcsForHouse(savedPosition, gameState.OwnerId);
+            }
+
+            gameState.NpcHousePositions.Clear();
+            foreach (BuildingData building in _buildings)
+            {
+                if (building.Type == BuildingType.NpcHouse &&
+                    !gameState.NpcHousePositions.Contains(building.Position))
+                {
+                    gameState.NpcHousePositions.Add(building.Position);
+                }
+            }
+        }
+
         private static GameObject CreateHomeObject(Vector3 position, Quaternion rotation)
         {
             GameObject homeObject = GameObject.CreatePrimitive(PrimitiveType.Cube);
@@ -207,6 +304,16 @@ namespace Civilization.Building
             homeObject.transform.localScale = new Vector3(4f, 3f, 4f);
             homeObject.GetComponent<Renderer>().material.color = new Color(0.78f, 0.42f, 0.2f);
             return homeObject;
+        }
+
+        private static GameObject CreateNpcHouseObject(Vector3 position, Quaternion rotation)
+        {
+            GameObject houseObject = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            houseObject.name = "NPC House";
+            houseObject.transform.SetPositionAndRotation(position, rotation);
+            houseObject.transform.localScale = new Vector3(3f, 2.5f, 3f);
+            houseObject.GetComponent<Renderer>().material.color = new Color(0.35f, 0.62f, 0.55f);
+            return houseObject;
         }
 
         /// <summary>
@@ -241,24 +348,96 @@ namespace Civilization.Building
                 return;
             }
 
-            if (!freeBuildForTesting && !TryPayWood(NpcHouseWoodCost))
+            if (NpcHouseCount >= playerMover.State.ClanLevel)
             {
+                Debug.Log($"NPC house limit reached for clan level {playerMover.State.ClanLevel}.", this);
                 return;
             }
 
             Vector3 forward = GetFlatForward();
             Vector3 groundPosition = GetGroundPosition(forward);
+            if (!landPurchaseManager.TryGetHexAt(groundPosition, out HexCoord houseHex) ||
+                !landPurchaseManager.IsHexOwned(houseHex))
+            {
+                Debug.Log("NPC houses must be placed on owned land.", this);
+                return;
+            }
+
+            int currentWood = playerGatherer.Inventory.GetAmount(ItemIds.Wood);
+            bool spendSucceeded = true;
+            if (!freeBuildForTesting)
+            {
+                spendSucceeded = TryPayWood(npcHouseWoodCost);
+            }
+
+            Debug.Log(
+                $"N house placement: freeBuildForTesting={freeBuildForTesting}, " +
+                $"Wood={currentWood}, cost={npcHouseWoodCost}, Spend={(freeBuildForTesting ? "bypassed" : spendSucceeded.ToString())}",
+                this);
+
+            if (!spendSucceeded)
+            {
+                return;
+            }
+
             Vector3 position = groundPosition + Vector3.up * 1.25f;
             Quaternion rotation = Quaternion.LookRotation(forward, Vector3.up);
-
-            GameObject houseObject = GameObject.CreatePrimitive(PrimitiveType.Cube);
-            houseObject.name = "NPC House";
-            houseObject.transform.SetPositionAndRotation(position, rotation);
-            houseObject.transform.localScale = new Vector3(3f, 2.5f, 3f);
-            houseObject.GetComponent<Renderer>().material.color = new Color(0.35f, 0.62f, 0.55f);
+            GameObject houseObject = CreateNpcHouseObject(position, rotation);
 
             AddBuildingData(BuildingType.NpcHouse, houseObject.transform);
             npcManager.SpawnNpcsForHouse(position, playerMover.State.OwnerId);
+            if (!playerMover.State.NpcHousePositions.Contains(position))
+            {
+                playerMover.State.NpcHousePositions.Add(position);
+            }
+            _saveManager?.SaveNow();
+        }
+
+        /// <summary>
+        /// Attempts to upgrade the clan using owned land and Wood requirements.
+        /// </summary>
+        public bool TryUpgradeClan()
+        {
+            if (playerMover == null)
+            {
+                return false;
+            }
+
+            GameState state = playerMover.State;
+            if (state.ClanLevel >= 3)
+            {
+                Debug.Log("Clan level is already at the maximum.", this);
+                return false;
+            }
+
+            int requiredHexes;
+            int requiredWood;
+            if (state.ClanLevel == 1)
+            {
+                requiredHexes = level2OwnedHexes;
+                requiredWood = level2WoodCost;
+            }
+            else
+            {
+                requiredHexes = level3OwnedHexes;
+                requiredWood = level3WoodCost;
+            }
+
+            if (state.OwnedHexes.Count < requiredHexes)
+            {
+                Debug.Log($"Clan upgrade requires {requiredHexes} owned hexes.", this);
+                return false;
+            }
+
+            if (!freeBuildForTesting && !TryPayWood(requiredWood))
+            {
+                return false;
+            }
+
+            state.ClanLevel++;
+            Debug.Log($"Clan upgraded to level {state.ClanLevel}.", this);
+            _saveManager?.SaveNow();
+            return true;
         }
 
         private bool TryPayWood(int amount)
@@ -306,6 +485,13 @@ namespace Civilization.Building
                 Rotation = buildingTransform.rotation,
                 OwnerId = playerMover.State.OwnerId
             });
+        }
+
+        private static bool IsFinite(Vector3 value)
+        {
+            return float.IsFinite(value.x) &&
+                   float.IsFinite(value.y) &&
+                   float.IsFinite(value.z);
         }
 
     }
