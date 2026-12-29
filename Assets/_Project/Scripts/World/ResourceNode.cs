@@ -1,5 +1,4 @@
 using System;
-using Civilization.Core;
 using UnityEngine;
 
 namespace Civilization.World
@@ -9,23 +8,28 @@ namespace Civilization.World
     /// </summary>
     public sealed class ResourceNode : MonoBehaviour
     {
-        [SerializeField] private ResourceType resourceType;
+        [SerializeField] private string itemId;
         [SerializeField, Min(0)] private int remainingAmount = 25;
 
-        public ResourceType ResourceType => resourceType;
+        public string ItemId => itemId;
         public int RemainingAmount => remainingAmount;
 
         /// <summary>
         /// Configures the resource and starting amount for this node.
         /// </summary>
-        public void Initialize(ResourceType type, int amount)
+        public void Initialize(string id, int amount)
         {
+            if (string.IsNullOrWhiteSpace(id))
+            {
+                throw new ArgumentException("Item ID cannot be empty.", nameof(id));
+            }
+
             if (amount < 0)
             {
                 throw new ArgumentOutOfRangeException(nameof(amount), "Amount cannot be negative.");
             }
 
-            resourceType = type;
+            itemId = id;
             remainingAmount = amount;
         }
 

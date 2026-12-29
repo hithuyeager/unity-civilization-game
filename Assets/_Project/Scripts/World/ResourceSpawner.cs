@@ -65,7 +65,7 @@ namespace Civilization.World
             nodeRenderer.material.color = color;
 
             ResourceNode node = nodeObject.AddComponent<ResourceNode>();
-            node.Initialize(resourceType, amountPerNode);
+            node.Initialize(ItemIds.ForResource(resourceType), amountPerNode);
         }
     }
 }

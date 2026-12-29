@@ -16,15 +16,21 @@ namespace Civilization.Player
         [SerializeField] private float jumpHeight = 1.6f;
         [SerializeField] private Transform cameraPivot;
 
-        [SerializeField] private PlayerState state = new();
+        [SerializeField] private GameState state = new();
 
         private CharacterController _controller;
         private float _verticalVelocity;
 
-        public PlayerState State => state;
+        public GameState State => state;
 
         private void Awake()
         {
+            if (state == null)
+            {
+                state = new GameState();
+            }
+
+            state.EnsureInitialized();
             _controller = GetComponent<CharacterController>();
             if (cameraPivot == null && Camera.main != null)
             {

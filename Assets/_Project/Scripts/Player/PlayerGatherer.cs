@@ -1,3 +1,4 @@
+using Civilization.Core;
 using Civilization.World;
 using UnityEngine;
 using UnityEngine.InputSystem;
@@ -12,13 +13,35 @@ namespace Civilization.Player
         private const float GatherRange = 3f;
         private const int GatherAmount = 5;
 
+        [SerializeField] private ItemDefinition[] itemDefinitions;
+
         private readonly Collider[] _overlapResults = new Collider[32];
-        private readonly PlayerInventory _inventory = new();
+        private ThirdPersonLandMover _playerMover;
+        private PlayerInventory _inventory;
 
         /// <summary>
         /// Gets the inventory used by this player's gathering and building actions.
         /// </summary>
         public PlayerInventory Inventory => _inventory;
+
+        /// <summary>
+        /// Gets the authoritative game state shared with the player mover.
+        /// </summary>
+        public GameState State => _playerMover != null ? _playerMover.State : null;
+
+        private void Awake()
+        {
+            _playerMover = GetComponent<ThirdPersonLandMover>();
+            if (_playerMover == null)
+            {
+                Debug.LogError("PlayerGatherer requires a ThirdPersonLandMover reference.", this);
+                enabled = false;
+                return;
+            }
+
+            _playerMover.State.EnsureInitialized();
+            _inventory = new PlayerInventory(_playerMover.State.Inventory, itemDefinitions);
+        }
 
         private void Update()
         {
@@ -34,11 +57,24 @@ namespace Civilization.Player
                 return;
             }
 
-            int gatheredAmount = nearestNode.Gather(GatherAmount);
+            int gatherAmount = Mathf.Min(
+                GatherAmount,
+                _inventory.GetAvailableCapacity(nearestNode.ItemId));
+            if (gatherAmount == 0)
+            {
+                return;
+            }
+
+            int gatheredAmount = nearestNode.Gather(gatherAmount);
             if (gatheredAmount > 0)
             {
-                _inventory.Add(nearestNode.ResourceType, gatheredAmount);
-                _inventory.LogInventory();
+                if (!_inventory.TryAdd(nearestNode.ItemId, gatheredAmount))
+                {
+                    Debug.LogError($"Failed to add gathered item '{nearestNode.ItemId}' to the inventory.", this);
+                    return;
+                }
+
+                Debug.Log($"Inventory: {_inventory}", this);
             }
         }
 

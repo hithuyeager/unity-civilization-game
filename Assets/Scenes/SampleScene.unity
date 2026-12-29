@@ -375,6 +375,12 @@ MonoBehaviour:
     Position: {x: 0, y: 0, z: 0}
     Hunger: 100
     MaxHunger: 100
+    Inventory: []
+    OwnedHexes: []
+    HomePosition: {x: 0, y: 0, z: 0}
+    Health: 100
+    Energy: 100
+    Currency: 0
 --- !u!143 &354706922
 CharacterController:
   m_ObjectHideFlags: 0
@@ -507,6 +513,11 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 111035c3e94443f7956e55912e9e71d1, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::Civilization.Player.PlayerGatherer
+  itemDefinitions:
+  - {fileID: 11400000, guid: 96618251a245eab40883859ac85c2a5c, type: 2}
+  - {fileID: 11400000, guid: 452d5bf42cfbdff429d4aee7bbd962e4, type: 2}
+  - {fileID: 11400000, guid: dfd7f1ed8c4e0674a97b373137f80601, type: 2}
+  - {fileID: 11400000, guid: 614d589f46d9b334883c422976293508, type: 2}
 --- !u!114 &354706928
 MonoBehaviour:
   m_ObjectHideFlags: 0

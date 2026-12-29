@@ -146,9 +146,9 @@ namespace Civilization.Building
             if (!landPurchaseManager.TryClaimHexForHome(homeHex, playerMover.State.OwnerId))
             {
                 Destroy(homeObject);
-                if (!freeBuildForTesting)
+                if (!freeBuildForTesting && !playerGatherer.Inventory.TryAdd(ItemIds.Wood, HomeWoodCost))
                 {
-                    playerGatherer.Inventory.Add(ResourceType.Wood, HomeWoodCost);
+                    Debug.LogError("Failed to refund the Home cost after the hex claim failed.", this);
                 }
 
                 Debug.LogError($"Failed to claim the Home hex {homeHex}.", this);
@@ -157,6 +157,7 @@ namespace Civilization.Building
 
             HomeBuilding home = homeObject.AddComponent<HomeBuilding>();
             _homes.Add(home);
+            playerMover.State.HomePosition = homeObject.transform.position;
             AddBuildingData(BuildingType.Home, homeObject.transform);
         }
 
@@ -214,13 +215,17 @@ namespace Civilization.Building
 
         private bool TryPayWood(int amount)
         {
-            if (!playerGatherer.Inventory.TryConsume(ResourceType.Wood, amount))
+            var cost = new Dictionary<string, int>
+            {
+                { ItemIds.Wood, amount }
+            };
+            if (!playerGatherer.Inventory.Spend(cost))
             {
                 Debug.LogWarning($"Not enough Wood to build. Required: {amount}.", this);
                 return false;
             }
 
-            playerGatherer.Inventory.LogInventory();
+            Debug.Log($"Inventory: {playerGatherer.Inventory}", this);
             return true;
         }
 

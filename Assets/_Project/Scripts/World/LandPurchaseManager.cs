@@ -13,16 +13,6 @@ namespace Civilization.World
     /// </summary>
     public sealed class LandPurchaseManager : MonoBehaviour
     {
-        private static readonly HexCoord[] HexNeighborDirections =
-        {
-            new HexCoord(1, 0),
-            new HexCoord(0, 1),
-            new HexCoord(-1, 1),
-            new HexCoord(-1, 0),
-            new HexCoord(0, -1),
-            new HexCoord(1, -1)
-        };
-
         private const float GateWidth = 3f;
 
         [SerializeField] private HexGridManager gridManager;
@@ -36,6 +26,7 @@ namespace Civilization.World
         private Collider[] _playerColliders;
         private Collider _gateCollider;
         private NpcManager _npcManager;
+        private GameState _gameState;
         private bool _hasHome;
 
         private void OnValidate()
@@ -99,11 +90,47 @@ namespace Civilization.World
             }
         }
 
+        private void Start()
+        {
+            if (playerGatherer == null || gridManager == null)
+            {
+                return;
+            }
+
+            _gameState = playerGatherer.State;
+            if (_gameState == null)
+            {
+                Debug.LogError("LandPurchaseManager requires the player's GameState.", this);
+                return;
+            }
+
+            _gameState.OwnedHexes.Clear();
+            foreach (KeyValuePair<HexCoord, HexTileData> entry in gridManager.Tiles)
+            {
+                if (entry.Value.IsOwned)
+                {
+                    _gameState.OwnedHexes.Add(entry.Key);
+                }
+            }
+
+            HomeBuilding existingHome = FindAnyObjectByType<HomeBuilding>(FindObjectsInactive.Include);
+            if (existingHome != null)
+            {
+                _gameState.HomePosition = existingHome.transform.position;
+            }
+        }
+
         private void Update()
         {
             Keyboard keyboard = Keyboard.current;
-            if (!_hasHome || keyboard == null || !keyboard.lKey.wasPressedThisFrame)
+            if (keyboard == null || !keyboard.lKey.wasPressedThisFrame)
             {
+                return;
+            }
+
+            if (!_hasHome)
+            {
+                Debug.Log("Place a Home before purchasing land.", this);
                 return;
             }
 
@@ -122,7 +149,7 @@ namespace Civilization.World
         /// <returns>True if the hex was purchased; otherwise, false.</returns>
         public bool BuyHex(HexCoord coord, ulong ownerId)
         {
-            if (gridManager == null || playerGatherer == null)
+            if (gridManager == null || playerGatherer == null || _gameState == null)
             {
                 Debug.LogError("Cannot purchase a hex until the grid and player inventory are assigned.", this);
                 return false;
@@ -147,7 +174,7 @@ namespace Civilization.World
 
             if (!IsAdjacentToOwnedHex(coord))
             {
-                Debug.LogWarning($"Cannot purchase hex {coord}: it must be adjacent to owned land.", this);
+                Debug.Log($"Cannot purchase hex {coord}: it must be adjacent to owned land.", this);
                 return false;
             }
 
@@ -160,8 +187,18 @@ namespace Civilization.World
                     return false;
                 }
 
-                if (inventory.GetAmount(ResourceType.Gold) < goldCost ||
-                    inventory.GetAmount(ResourceType.Wood) < woodCost)
+                var cost = new Dictionary<string, int>(2);
+                if (goldCost > 0)
+                {
+                    cost.Add(ItemIds.Gold, goldCost);
+                }
+
+                if (woodCost > 0)
+                {
+                    cost.Add(ItemIds.Wood, woodCost);
+                }
+
+                if (!inventory.Spend(cost))
                 {
                     Debug.LogWarning(
                         $"Cannot purchase hex {coord}: requires {goldCost} Gold and {woodCost} Wood.",
@@ -169,23 +206,12 @@ namespace Civilization.World
                     return false;
                 }
 
-                if (goldCost > 0 && !inventory.TryConsume(ResourceType.Gold, goldCost))
-                {
-                    Debug.LogError("Failed to consume Gold after confirming the purchase was affordable.", this);
-                    return false;
-                }
-
-                if (woodCost > 0 && !inventory.TryConsume(ResourceType.Wood, woodCost))
-                {
-                    Debug.LogError("Failed to consume Wood after confirming the purchase was affordable.", this);
-                    return false;
-                }
-
-                inventory.LogInventory();
+                Debug.Log($"Inventory: {inventory}", this);
             }
 
             tile.IsOwned = true;
             tile.OwnerId = ownerId;
+            RegisterOwnedHex(coord);
             if (!TryBuildWallsForOwnedHex(coord))
             {
                 Debug.LogError($"Failed to build perimeter walls for purchased hex {coord}.", this);
@@ -229,12 +255,19 @@ namespace Civilization.World
                 return false;
             }
 
+            if (_gameState == null)
+            {
+                Debug.LogError("Cannot claim a Home hex without the player's GameState.", this);
+                return false;
+            }
+
             if (!tile.IsOwned)
             {
                 tile.IsOwned = true;
                 tile.OwnerId = ownerId;
             }
 
+            RegisterOwnedHex(coord);
             _hasHome = true;
             RebuildPerimeterWalls();
             return true;
@@ -297,9 +330,10 @@ namespace Civilization.World
 
         private bool IsAdjacentToOwnedHex(HexCoord coord)
         {
-            for (int i = 0; i < HexNeighborDirections.Length; i++)
+            IReadOnlyList<HexCoord> neighborDirections = gridManager.NeighborDirections;
+            for (int i = 0; i < neighborDirections.Count; i++)
             {
-                HexCoord direction = HexNeighborDirections[i];
+                HexCoord direction = neighborDirections[i];
                 HexCoord neighbor = new HexCoord(coord.q + direction.q, coord.r + direction.r);
                 if (IsHexOwned(neighbor))
                 {
@@ -308,6 +342,14 @@ namespace Civilization.World
             }
 
             return false;
+        }
+
+        private void RegisterOwnedHex(HexCoord coord)
+        {
+            if (!_gameState.OwnedHexes.Contains(coord))
+            {
+                _gameState.OwnedHexes.Add(coord);
+            }
         }
 
         private void RebuildPerimeterWalls()
@@ -337,9 +379,10 @@ namespace Civilization.World
                 Vector3 center = gridManager.HexToWorld(coord);
                 float radius = gridManager.HexRadius;
 
-                for (int edgeIndex = 0; edgeIndex < HexNeighborDirections.Length; edgeIndex++)
+                IReadOnlyList<HexCoord> neighborDirections = gridManager.NeighborDirections;
+                for (int edgeIndex = 0; edgeIndex < neighborDirections.Count; edgeIndex++)
                 {
-                    HexCoord direction = HexNeighborDirections[edgeIndex];
+                    HexCoord direction = neighborDirections[edgeIndex];
                     HexCoord neighbor = new HexCoord(coord.q + direction.q, coord.r + direction.r);
                     if (IsHexOwned(neighbor))
                     {

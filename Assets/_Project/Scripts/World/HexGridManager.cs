@@ -1,4 +1,5 @@
-﻿using System.Collections.Generic;
+﻿using System;
+using System.Collections.Generic;
 using UnityEngine;
 
 namespace Civilization.World
@@ -8,6 +9,16 @@ namespace Civilization.World
     /// </summary>
     public class HexGridManager : MonoBehaviour
     {
+        private readonly IReadOnlyList<HexCoord> _neighborOffsets = Array.AsReadOnly(new[]
+        {
+            new HexCoord(1, 0),
+            new HexCoord(0, 1),
+            new HexCoord(-1, 1),
+            new HexCoord(-1, 0),
+            new HexCoord(0, -1),
+            new HexCoord(1, -1)
+        });
+
         [SerializeField] private float hexRadius = 30f;
         [SerializeField] private int gridRadius = 6;
         [SerializeField] private bool drawDebugGizmos = true;
@@ -19,6 +30,11 @@ namespace Civilization.World
 
         public float HexRadius => hexRadius;
         public IReadOnlyDictionary<HexCoord, HexTileData> Tiles => _tiles;
+
+        /// <summary>
+        /// Gets the six axial neighbor offsets used by the hex grid.
+        /// </summary>
+        public IReadOnlyList<HexCoord> NeighborDirections => _neighborOffsets;
 
         private void Awake()
         {
