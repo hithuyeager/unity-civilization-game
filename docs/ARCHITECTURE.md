@@ -44,6 +44,7 @@
 - Restore inventory, owned hexes, Home and player positions, Health/Energy, and dragon-defeat state without charging resources or creating duplicate world objects. Older saves without Health/Energy load with both at their maximum.
 - Save after Home placement, land purchases, dragon defeat, Home teleport completion, and Home restore; also save periodically during play and when the application quits.
 - Keep save deletion as an Editor-only utility; do not add save controls to player-facing UI until requested.
+- Older saves containing retired Dog raid fields remain valid; loaders ignore those fields.
 
 ## Territory and construction
 
@@ -52,6 +53,7 @@
 - The `L` land-purchase input does nothing until a Home exists. Afterward, a purchase is valid only for an unowned hex adjacent to an owned hex; reject invalid purchases before charging resources.
 - Do not place walls manually. Home placement and successful land purchases automatically rebuild perimeter walls: clear previous wall instances first, create walls only along exposed edges, and remove shared interior walls between owned hexes.
 - Keep a gate in the outer perimeter. The player and friendly NPCs can pass through it; monsters cannot. Filter player/NPC collisions with the gate and prevent monsters from crossing perimeter colliders.
+- Perimeter walls and the gate have configurable maximum HP; their current HP and damage stay keyed to the hex edge and persist in saves. Press `R` within repair range to repair the nearest damaged segment using the configured Wood cost.
 
 ## Clan levels and NPC houses
 

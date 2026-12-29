@@ -1,5 +1,4 @@
 using Civilization.Core;
-using Civilization.Monsters;
 using Civilization.Player;
 using Civilization.World;
 using System.Collections.Generic;
@@ -22,7 +21,6 @@ namespace Civilization.UI
 
         private GameState _state;
         private PlayerGatherer _playerGatherer;
-        private DogRaidDirector _raidDirector;
         private LandPurchaseManager _landPurchaseManager;
         private GUIStyle _readoutStyle;
         private float _health;
@@ -53,7 +51,6 @@ namespace Civilization.UI
 
             _state = playerMover.State;
             _playerGatherer = playerMover.GetComponent<PlayerGatherer>();
-            _raidDirector = FindAnyObjectByType<DogRaidDirector>();
             _landPurchaseManager = FindAnyObjectByType<LandPurchaseManager>();
             if (buildManager == null)
             {
@@ -180,7 +177,7 @@ namespace Civilization.UI
 
             DrawBar(new Rect(20f, 20f, 260f, 24f), "Health", _health, _maxHealth, HealthColor);
             DrawBar(new Rect(20f, 50f, 260f, 24f), "Energy", _energy, _maxEnergy, EnergyColor);
-            DrawRaidAndWallStatus();
+            DrawWallStatus();
             DrawInventory();
 
             if (_state != null)
@@ -215,7 +212,7 @@ namespace Civilization.UI
                     _readoutStyle);
             }
 #if UNITY_EDITOR
-            GUI.Label(new Rect(20f, 202f, 760f, 22f), "F1: damage Health   F2: drain Energy   F3: refill both   F4: spawn test Dog   F5: start Dog raid now", _readoutStyle);
+            GUI.Label(new Rect(20f, 202f, 760f, 22f), "F1: damage Health   F2: drain Energy   F3: refill both   F4: spawn test Dog", _readoutStyle);
 #endif
 
             if (_helpVisible)
@@ -256,30 +253,9 @@ namespace Civilization.UI
             }
         }
 
-        private void DrawRaidAndWallStatus()
+        private void DrawWallStatus()
         {
             float y = 80f;
-            if (_raidDirector != null)
-            {
-                if (_raidDirector.TryGetWarningRemaining(out float warningRemaining))
-                {
-                    int totalSeconds = Mathf.CeilToInt(warningRemaining);
-                    GUI.Label(
-                        new Rect(20f, y, 620f, 22f),
-                        $"Dog raid incoming: {totalSeconds / 60}:{totalSeconds % 60:00}",
-                        _readoutStyle);
-                    y += 24f;
-                }
-                else if (_raidDirector.IsRaidActive)
-                {
-                    GUI.Label(
-                        new Rect(20f, y, 620f, 22f),
-                        $"Dog raid active: {_raidDirector.RemainingRaidDogs} Dogs",
-                        _readoutStyle);
-                    y += 24f;
-                }
-            }
-
             if (_landPurchaseManager != null &&
                 _state != null &&
                 _landPurchaseManager.TryGetNearestDamagedSegment(

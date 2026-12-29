@@ -26,7 +26,7 @@ namespace Civilization.World
     }
 
     /// <summary>
-    /// Snapshot of one perimeter segment's HP and position for HUD and raid queries.
+    /// Snapshot of one perimeter segment's HP and position for HUD and repair queries.
     /// </summary>
     public struct WallSegmentStatus
     {

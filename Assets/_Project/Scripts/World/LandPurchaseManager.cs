@@ -563,50 +563,6 @@ namespace Civilization.World
         }
 
         /// <summary>
-        /// Reports whether the segment on the supplied edge still has HP and stands.
-        /// </summary>
-        public bool IsSegmentIntact(WallEdgeKey key)
-        {
-            return _segments.TryGetValue(key, out PerimeterSegment segment) && segment.Hp > 0f;
-        }
-
-        /// <summary>
-        /// Finds the nearest standing segment and the closest point on it.
-        /// </summary>
-        public bool TryGetNearestIntactSegment(
-            Vector3 from,
-            out WallEdgeKey key,
-            out Vector3 targetPoint,
-            out float distance)
-        {
-            bool found = false;
-            float bestDistance = float.PositiveInfinity;
-            key = default;
-            targetPoint = default;
-            for (int i = 0; i < _segmentList.Count; i++)
-            {
-                PerimeterSegment segment = _segmentList[i];
-                if (segment.Hp <= 0f)
-                {
-                    continue;
-                }
-
-                Vector3 point = ClosestPointOnSegmentXZ(from, segment.Start, segment.End);
-                float candidateDistance = FlatDistanceXZ(from, point);
-                if (candidateDistance < bestDistance)
-                {
-                    bestDistance = candidateDistance;
-                    key = segment.Key;
-                    targetPoint = point;
-                    found = true;
-                }
-            }
-
-            distance = found ? bestDistance : 0f;
-            return found;
-        }
-
-        /// <summary>
         /// Returns the nearest damaged or destroyed segment within the supplied range.
         /// </summary>
         public bool TryGetNearestDamagedSegment(Vector3 from, float maxDistance, out WallSegmentStatus status)
@@ -703,24 +659,6 @@ namespace Civilization.World
             WriteWallStateToGameState();
             Debug.Log($"Repaired {(best.IsGate ? "gate" : "wall")} segment {best.Key}.", this);
             _saveManager?.SaveNow();
-            return true;
-        }
-
-        /// <summary>
-        /// Picks a random exposed perimeter edge and reports its midpoint and outward direction.
-        /// </summary>
-        public bool TryGetRandomExposedEdge(out Vector3 midpoint, out Vector3 outward)
-        {
-            if (_segmentList.Count == 0)
-            {
-                midpoint = default;
-                outward = default;
-                return false;
-            }
-
-            PerimeterSegment segment = _segmentList[Random.Range(0, _segmentList.Count)];
-            midpoint = segment.Midpoint;
-            outward = segment.Outward;
             return true;
         }
 

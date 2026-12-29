@@ -50,9 +50,6 @@ namespace Civilization.Core
             public bool HasGate;
             public HexCoord GateHex;
             public int GateEdgeIndex;
-            public float RaidSecondsUntilNext = -1f;
-            public bool RaidActive;
-            public List<RaidDogState> RaidDogs = new();
         }
 
         private enum SaveReadResult
@@ -69,7 +66,6 @@ namespace Civilization.Core
         private BuildManager _buildManager;
         private LandPurchaseManager _landPurchaseManager;
         private DragonSpawner _dragonSpawner;
-        private DogRaidDirector _raidDirector;
         private GameState _pendingState;
         private int _pendingSchemaVersion;
         private float _autosaveTimer;
@@ -178,7 +174,6 @@ namespace Civilization.Core
             GameState state = _playerMover.State;
             state.EnsureInitialized();
             state.Position = _playerMover.transform.position;
-            _raidDirector?.SyncToState(state);
 
             string json;
             try
@@ -243,7 +238,6 @@ namespace Civilization.Core
             _buildManager = _playerMover.GetComponent<BuildManager>();
             _landPurchaseManager = FindAnyObjectByType<LandPurchaseManager>();
             _dragonSpawner = FindAnyObjectByType<DragonSpawner>();
-            _raidDirector = FindAnyObjectByType<DogRaidDirector>();
 
             if (_gridManager == null)
             {
@@ -265,16 +259,10 @@ namespace Civilization.Core
                 Debug.LogError("GameSaveManager requires a DragonSpawner in the scene.", this);
             }
 
-            if (_raidDirector == null)
-            {
-                Debug.LogError("GameSaveManager requires a DogRaidDirector in the scene.", this);
-            }
-
             return _gridManager != null &&
                    _buildManager != null &&
                    _landPurchaseManager != null &&
-                   _dragonSpawner != null &&
-                   _raidDirector != null;
+                   _dragonSpawner != null;
         }
 
         private SaveReadResult ReadSave(out GameState loadedState, out int schemaVersion)
@@ -384,12 +372,7 @@ namespace Civilization.Core
                     : new List<WallDamageEntry>(),
                 HasGate = state.HasGate,
                 GateHex = state.GateHex,
-                GateEdgeIndex = state.GateEdgeIndex,
-                RaidSecondsUntilNext = state.RaidSecondsUntilNext,
-                RaidActive = state.RaidActive,
-                RaidDogs = state.RaidDogs != null
-                    ? new List<RaidDogState>(state.RaidDogs)
-                    : new List<RaidDogState>()
+                GateEdgeIndex = state.GateEdgeIndex
             };
         }
 
@@ -424,12 +407,7 @@ namespace Civilization.Core
                     : new List<WallDamageEntry>(),
                 HasGate = savedState.HasGate,
                 GateHex = savedState.GateHex,
-                GateEdgeIndex = savedState.GateEdgeIndex,
-                RaidSecondsUntilNext = savedState.RaidSecondsUntilNext,
-                RaidActive = savedState.RaidActive,
-                RaidDogs = savedState.RaidDogs != null
-                    ? new List<RaidDogState>(savedState.RaidDogs)
-                    : new List<RaidDogState>()
+                GateEdgeIndex = savedState.GateEdgeIndex
             };
             state.EnsureInitialized();
             state.SetMaxHealth(savedState.MaxHealth);
@@ -446,10 +424,8 @@ namespace Civilization.Core
                 state.OwnedHexes == null ||
                 state.NpcHousePositions == null ||
                 state.WallDamage == null ||
-                state.RaidDogs == null ||
                 !IsFinite(state.Position) ||
-                !IsFinite(state.HomePosition) ||
-                !IsFinite(state.RaidSecondsUntilNext))
+                !IsFinite(state.HomePosition))
             {
                 return false;
             }
@@ -466,20 +442,6 @@ namespace Civilization.Core
                     entry.EdgeIndex >= 6 ||
                     !IsFinite(entry.Hp) ||
                     entry.Hp < 0f)
-                {
-                    return false;
-                }
-            }
-
-            for (int i = 0; i < state.RaidDogs.Count; i++)
-            {
-                RaidDogState dog = state.RaidDogs[i];
-                if (!IsFinite(dog.Position) ||
-                    !IsFinite(dog.Hp) ||
-                    !IsFinite(dog.MaxHp) ||
-                    !IsFinite(dog.LeaveSecondsRemaining) ||
-                    dog.Hp < 0f ||
-                    dog.MaxHp <= 0f)
                 {
                     return false;
                 }
@@ -704,10 +666,6 @@ namespace Civilization.Core
             state.HasGate = loadedState.HasGate;
             state.GateHex = loadedState.GateHex;
             state.GateEdgeIndex = loadedState.GateEdgeIndex;
-            state.RaidSecondsUntilNext = loadedState.RaidSecondsUntilNext;
-            state.RaidActive = loadedState.RaidActive;
-            state.RaidDogs.Clear();
-            state.RaidDogs.AddRange(loadedState.RaidDogs);
             state.SetMaxHealth(loadedState.MaxHealth);
             state.SetMaxEnergy(loadedState.MaxEnergy);
             state.SetEnergy(loadedState.Energy);
@@ -734,9 +692,6 @@ namespace Civilization.Core
             state.HasGate = false;
             state.GateHex = default;
             state.GateEdgeIndex = 0;
-            state.RaidSecondsUntilNext = -1f;
-            state.RaidActive = false;
-            state.RaidDogs.Clear();
         }
 
         private void RestoreWorld()
@@ -751,7 +706,6 @@ namespace Civilization.Core
             _buildManager.RestoreHomeFromState(state);
             _buildManager.RestoreNpcHousesFromState(state);
             _dragonSpawner.RestoreDragonState(state.DragonDefeated);
-            _raidDirector.RestoreFromState(state);
         }
 
         private void ResetWorld()
@@ -771,7 +725,6 @@ namespace Civilization.Core
             _buildManager.RestoreHomeFromState(state);
             _buildManager.RestoreNpcHousesFromState(state);
             _dragonSpawner.RestoreDragonState(false);
-            _raidDirector.ResetForNewGame();
         }
 
         private static bool IsFinite(Vector3 value)

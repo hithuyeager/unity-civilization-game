@@ -23,15 +23,6 @@ namespace Civilization.Player
     }
 
     [Serializable]
-    public struct RaidDogState
-    {
-        public Vector3 Position;
-        public float Hp;
-        public float MaxHp;
-        public float LeaveSecondsRemaining;
-    }
-
-    [Serializable]
     public sealed class GameState : PlayerState
     {
         public List<InventoryStack> Inventory = new();
@@ -46,13 +37,6 @@ namespace Civilization.Player
         public bool HasGate;
         public HexCoord GateHex;
         public int GateEdgeIndex;
-
-        /// <summary>
-        /// Play-time seconds until the next scheduled Dog raid; -1 means no timer yet (old save or no Home).
-        /// </summary>
-        public float RaidSecondsUntilNext = -1f;
-        public bool RaidActive;
-        public List<RaidDogState> RaidDogs = new();
 
         public int Currency;
 
@@ -229,11 +213,6 @@ namespace Civilization.Player
             if (WallDamage == null)
             {
                 WallDamage = new List<WallDamageEntry>();
-            }
-
-            if (RaidDogs == null)
-            {
-                RaidDogs = new List<RaidDogState>();
             }
 
             ClanLevel = Mathf.Clamp(ClanLevel, 1, 3);
