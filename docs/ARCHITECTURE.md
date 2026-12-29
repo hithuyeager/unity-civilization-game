@@ -46,6 +46,15 @@
 - Use a fixed seed and deterministic coordinates for node placement so positions are identical every launch. Keep nodes clear of hex edges so none sit inside walls, and keep a few Wood and Berry nodes in the inner hexes around the centre within their correct regions.
 - Depleted resource nodes refill to their starting amount after the Inspector-editable refill delay (default `300` seconds, or 5 minutes).
 
+## Wild horses and stables
+
+- Wild horses spawn and roam only in Forest regions, choosing random positions across the whole Forest and wandering randomly within it. They never attack; pressing `J` damages them, and damage makes them flee while remaining catchable on foot. They stay inside Forest and cannot cross walls, including while fleeing, and avoid getting stuck at region borders. If the Forest is fully enclosed or no open Forest position is available, spawning is deferred and retried later.
+- Horse capture with `C` requires `0 < CurrentHp / MaxHp < 0.35` (strictly below 35%, editable), a stable, and room under the horse limit. Capture has an editable `70%` success chance and consumes no item. A failed attempt kills the wild horse; an ineligible attempt does not roll or kill.
+- The horse limit is the number of male NPCs plus `1` for the player's own horse. Without a stable or when at the limit, capture is refused before rolling and the HUD explains why. This limit does not apply to other monsters, whose existing capture rule is unchanged.
+- Press `G` to place one stable per clan on owned land, requiring a Home and an editable Wood cost (default `20`, all-or-nothing via `PlayerInventory.Spend`, skipped only by `freeBuildForTesting`).
+- Captured horses are stored only in `GameState.OwnedHorses` with unique IDs and appear as passive visuals at the stable. They cannot be attacked, captured, ridden, or transformed, and are not added to `MonsterBag`.
+- Each lost wild horse (killed or failed capture) respawns in Forest after the editable delay (default `60` seconds). Successful captures do not respawn.
+
 ## Persistence
 
 - Persist the authoritative `GameState` as versioned JSON in `Application.persistentDataPath`; keep its inventory and owned-hex collections in serializable lists for `JsonUtility`.
@@ -54,6 +63,8 @@
 - Save after Home placement, land purchases, dragon defeat, Home teleport completion, and Home restore; also save periodically during play and when the application quits.
 - Keep save deletion as an Editor-only utility; do not add save controls to player-facing UI until requested.
 - Older saves containing retired Dog raid fields remain valid; loaders ignore those fields.
+- Saves store `HasStable`, `StablePosition`, and the serializable `OwnedHorses` records (`MonsterData` public fields with unique IDs). Older saves without these fields load with no stable and no horses.
+- Saved owned horses are validated for valid species, IDs, HP, and unique IDs, but are never capped to the current horse limit; over-limit horses load and remain displayed. Stable visuals and stable-owned horse visuals are rebuilt from `GameState` without charging resources.
 
 ## Territory and construction
 
@@ -94,5 +105,5 @@ Preserve existing gameplay behavior during refactoring except where the rules ab
 - The existing HUD shows one objective line: Gather Wood, Place Home, Buy a second hex, Upgrade clan, Place an NPC house, Defeat the dragon, then Free play.
 - Objective progress is derived from inventory, `GameState`, owned hexes, NPC houses, clan level, and dragon defeat state so loaded saves show the correct objective.
 - Press `H` to toggle the on-screen help panel.
-- The HUD briefly shows refused-action feedback for insufficient resources, non-adjacent land, and the NPC house limit.
+- The HUD shows owned horses against the current limit (including over-limit loaded saves) and briefly shows refused-action feedback for insufficient resources, non-adjacent land, NPC house limits, missing stables, horse limits, and ineligible horse capture.
 - Defeating the dragon briefly shows a `VICTORY` message while leaving the game in free play.

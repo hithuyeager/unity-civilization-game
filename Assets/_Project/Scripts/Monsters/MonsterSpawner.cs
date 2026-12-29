@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using Civilization.World;
 using UnityEngine;
 using UnityEngine.InputSystem;
 
@@ -11,13 +13,19 @@ namespace Civilization.Monsters
     {
         private const int SpawnCount = 6;
         private const int MaxSpawnAttempts = 128;
+        private const float ForestSpawnInset = 0.7f;
+        private const float HorseSpawnRetrySeconds = 5f;
 
         private static readonly MonsterSpecies[] SpawnableSpecies =
         {
-            MonsterSpecies.Horse,
             MonsterSpecies.Bird,
             MonsterSpecies.Dog
         };
+
+        private struct PendingHorseRespawn
+        {
+            public float ReadyTime;
+        }
 
         [SerializeField] private bool enableSpawning = true;
         [SerializeField] private Transform playerTransform;
@@ -25,6 +33,10 @@ namespace Civilization.Monsters
         [SerializeField, Min(0f)] private float roamingRadius = 3f;
         [SerializeField, Min(0f)] private float minimumPlayerSpawnDistance = 25f;
         [SerializeField, Min(0f)] private float spawnBoundaryPadding = 5f;
+
+        [Header("Horses")]
+        [SerializeField, Min(0)] private int horseCount = 3;
+        [SerializeField, Min(0f)] private float horseRespawnDelaySeconds = 60f;
 
         [Header("Dog (wolf) combat")]
         [SerializeField, Min(0f)] private float dogAttackDamage = 10f;
@@ -35,16 +47,28 @@ namespace Civilization.Monsters
         [SerializeField, Min(0f)] private float dogChaseSpeedMultiplier = 1.8f;
         [SerializeField, Min(0f)] private float dogAttackCooldownSeconds = 0.6f;
 
-#if UNITY_EDITOR
+        private readonly List<PendingHorseRespawn> _pendingHorseRespawns = new();
+        private HexGridManager _gridManager;
+        private LandPurchaseManager _landPurchaseManager;
+        private bool _waitingForForestLogged;
+        private Bounds _planeBounds;
+        private bool _hasPlaneBounds;
+        private float _minX;
+        private float _maxX;
+        private float _minZ;
+        private float _maxZ;
+
         private void Update()
         {
+#if UNITY_EDITOR
             Keyboard keyboard = Keyboard.current;
             if (keyboard != null && keyboard.f4Key.wasPressedThisFrame)
             {
                 SpawnDogNearPlayerForTesting();
             }
-        }
 #endif
+            UpdateHorseRespawns();
+        }
 
         private void Start()
         {
@@ -58,11 +82,61 @@ namespace Civilization.Monsters
                 playerTransform = transform;
             }
 
+            if (!TryCachePlaneBounds())
+            {
+                return;
+            }
+
+            Bounds planeBounds = _planeBounds;
+            float minimumDistanceSquared = minimumPlayerSpawnDistance * minimumPlayerSpawnDistance;
+            for (int i = 0; i < SpawnCount; i++)
+            {
+                MonsterSpecies species = i == 0
+                    ? MonsterSpecies.Dog
+                    : SpawnableSpecies[UnityEngine.Random.Range(0, SpawnableSpecies.Length)];
+                Vector3 spawnPosition = ChooseSpawnPosition(
+                    planeBounds,
+                    _minX,
+                    _maxX,
+                    _minZ,
+                    _maxZ,
+                    minimumDistanceSquared);
+                SpawnMonster(species, spawnPosition, planeBounds);
+            }
+
+            _gridManager = FindAnyObjectByType<HexGridManager>();
+            if (_gridManager == null)
+            {
+                Debug.LogError("MonsterSpawner requires a HexGridManager to spawn horses in Forest.", this);
+                return;
+            }
+
+            _landPurchaseManager = FindAnyObjectByType<LandPurchaseManager>();
+
+            // Initial horses are queued for Update so restored territories and walls exist before checks.
+            for (int i = 0; i < horseCount; i++)
+            {
+                _pendingHorseRespawns.Add(new PendingHorseRespawn
+                {
+                    ReadyTime = Time.time
+                });
+            }
+        }
+
+        private bool TryCachePlaneBounds(bool throwOnFailure = true)
+        {
             GameObject plane = GameObject.Find("Plane (1)");
             Renderer planeRenderer = plane != null ? plane.GetComponent<Renderer>() : null;
             if (planeRenderer == null)
             {
-                throw new InvalidOperationException("MonsterSpawner requires Plane (1) with a Renderer.");
+                const string message = "MonsterSpawner requires Plane (1) with a Renderer.";
+                if (throwOnFailure)
+                {
+                    throw new InvalidOperationException(message);
+                }
+
+                Debug.LogWarning(message, this);
+                return false;
             }
 
             if (minimumPlayerSpawnDistance < 0f ||
@@ -72,7 +146,14 @@ namespace Civilization.Monsters
                 float.IsNaN(spawnBoundaryPadding) ||
                 float.IsInfinity(spawnBoundaryPadding))
             {
-                throw new InvalidOperationException("Spawn distance and boundary padding must be finite and non-negative.");
+                const string message = "Spawn distance and boundary padding must be finite and non-negative.";
+                if (throwOnFailure)
+                {
+                    throw new InvalidOperationException(message);
+                }
+
+                Debug.LogWarning(message, this);
+                return false;
             }
 
             Bounds planeBounds = planeRenderer.bounds;
@@ -82,7 +163,14 @@ namespace Civilization.Monsters
             float maxZ = planeBounds.max.z - spawnBoundaryPadding;
             if (minX >= maxX || minZ >= maxZ)
             {
-                throw new InvalidOperationException("Spawn boundary padding leaves no usable area on Plane (1).");
+                const string message = "Spawn boundary padding leaves no usable area on Plane (1).";
+                if (throwOnFailure)
+                {
+                    throw new InvalidOperationException(message);
+                }
+
+                Debug.LogWarning(message, this);
+                return false;
             }
 
             float farthestX = Mathf.Max(
@@ -94,23 +182,23 @@ namespace Civilization.Monsters
             float minimumDistanceSquared = minimumPlayerSpawnDistance * minimumPlayerSpawnDistance;
             if (farthestX * farthestX + farthestZ * farthestZ < minimumDistanceSquared)
             {
-                throw new InvalidOperationException("Plane (1) is too small to satisfy the minimum player spawn distance.");
+                const string message = "Plane (1) is too small to satisfy the minimum player spawn distance.";
+                if (throwOnFailure)
+                {
+                    throw new InvalidOperationException(message);
+                }
+
+                Debug.LogWarning(message, this);
+                return false;
             }
 
-            for (int i = 0; i < SpawnCount; i++)
-            {
-                MonsterSpecies species = i == 0
-                    ? MonsterSpecies.Dog
-                    : SpawnableSpecies[UnityEngine.Random.Range(0, SpawnableSpecies.Length)];
-                Vector3 spawnPosition = ChooseSpawnPosition(
-                    planeBounds,
-                    minX,
-                    maxX,
-                    minZ,
-                    maxZ,
-                    minimumDistanceSquared);
-                SpawnMonster(species, spawnPosition, planeBounds);
-            }
+            _planeBounds = planeBounds;
+            _minX = minX;
+            _maxX = maxX;
+            _minZ = minZ;
+            _maxZ = maxZ;
+            _hasPlaneBounds = true;
+            return true;
         }
 
         private Vector3 ChooseSpawnPosition(
@@ -158,7 +246,7 @@ namespace Civilization.Monsters
             return deltaX * deltaX + deltaZ * deltaZ;
         }
 
-        private void SpawnMonster(MonsterSpecies species, Vector3 position, Bounds planeBounds)
+        private WildMonster SpawnMonster(MonsterSpecies species, Vector3 position, Bounds planeBounds)
         {
             PrimitiveType primitiveType;
             Vector3 scale;
@@ -205,6 +293,153 @@ namespace Civilization.Monsters
                 dogGiveUpRange,
                 dogChaseSpeedMultiplier,
                 dogAttackCooldownSeconds);
+            return monster;
+        }
+
+        private WildMonster SpawnHorseInForest()
+        {
+            if (_gridManager == null || !_hasPlaneBounds)
+            {
+                return null;
+            }
+
+            if (!TryChooseForestPosition(out Vector3 spawnPosition))
+            {
+                if (!_waitingForForestLogged)
+                {
+                    _waitingForForestLogged = true;
+                    Debug.Log("No open Forest position is available for a wild horse; retrying later.", this);
+                }
+                return null;
+            }
+
+            _waitingForForestLogged = false;
+            return SpawnWildHorse(spawnPosition);
+        }
+
+        private WildMonster SpawnWildHorse(Vector3 spawnPosition)
+        {
+            WildMonster horse = SpawnMonster(MonsterSpecies.Horse, spawnPosition, _planeBounds);
+            horse.ConfigureForestHabitat(_gridManager);
+            horse.Lost += HandleHorseLost;
+            return horse;
+        }
+
+        private bool TryChooseForestPosition(out Vector3 position)
+        {
+            position = default;
+            var forestTiles = new List<HexCoord>();
+            foreach (KeyValuePair<HexCoord, HexTileData> entry in _gridManager.Tiles)
+            {
+                if (entry.Value.Biome == BiomeType.Forest && !entry.Value.IsOwned)
+                {
+                    forestTiles.Add(entry.Key);
+                }
+            }
+
+            if (forestTiles.Count == 0)
+            {
+                return false;
+            }
+
+            Vector3 playerPosition = playerTransform != null ? playerTransform.position : transform.position;
+            float minimumDistanceSquared = minimumPlayerSpawnDistance * minimumPlayerSpawnDistance;
+            bool hasFallback = false;
+            Vector3 fallback = default;
+            float safeRadius = _gridManager.HexRadius * ForestSpawnInset;
+            for (int attempt = 0; attempt < MaxSpawnAttempts; attempt++)
+            {
+                HexCoord coord = forestTiles[UnityEngine.Random.Range(0, forestTiles.Count)];
+                Vector3 center = _gridManager.HexToWorld(coord);
+                Vector2 offset = UnityEngine.Random.insideUnitCircle * safeRadius;
+                Vector3 candidate = new Vector3(
+                    Mathf.Clamp(center.x + offset.x, _minX, _maxX),
+                    _planeBounds.max.y,
+                    Mathf.Clamp(center.z + offset.y, _minZ, _maxZ));
+                if (!IsOpenForest(candidate) || IsEnclosedByPerimeter(candidate))
+                {
+                    continue;
+                }
+
+                fallback = candidate;
+                hasFallback = true;
+                if (HorizontalDistanceSquared(candidate, playerPosition) >= minimumDistanceSquared)
+                {
+                    position = candidate;
+                    return true;
+                }
+            }
+
+            if (hasFallback)
+            {
+                position = fallback;
+            }
+            return hasFallback;
+        }
+
+        private bool IsOpenForest(Vector3 position)
+        {
+            return _gridManager != null &&
+                   _gridManager.Tiles.TryGetValue(_gridManager.WorldToHex(position), out HexTileData tile) &&
+                   tile.Biome == BiomeType.Forest &&
+                   !tile.IsOwned;
+        }
+
+        private bool IsEnclosedByPerimeter(Vector3 position)
+        {
+            if (_landPurchaseManager == null)
+            {
+                return false;
+            }
+
+            Vector3 checkPoint = new Vector3(position.x, _planeBounds.max.y + 1f, position.z);
+            float escapeDistance = Mathf.Max(_maxX - _minX, _maxZ - _minZ) + _gridManager.HexRadius;
+            for (int i = 0; i < 8; i++)
+            {
+                float angle = i * Mathf.PI * 0.25f;
+                Vector3 escapePoint = checkPoint + new Vector3(
+                    Mathf.Cos(angle) * escapeDistance,
+                    0f,
+                    Mathf.Sin(angle) * escapeDistance);
+                if (!_landPurchaseManager.IsMonsterBlockedByPerimeter(checkPoint, escapePoint))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private void HandleHorseLost(WildMonster horse)
+        {
+            float delay = Mathf.Max(0f, horseRespawnDelaySeconds);
+            _pendingHorseRespawns.Add(new PendingHorseRespawn
+            {
+                ReadyTime = Time.time + delay
+            });
+            Debug.Log($"A wild horse was lost. Respawning in Forest in {delay:0.#} seconds.", this);
+        }
+
+        private void UpdateHorseRespawns()
+        {
+            for (int i = _pendingHorseRespawns.Count - 1; i >= 0; i--)
+            {
+                PendingHorseRespawn pending = _pendingHorseRespawns[i];
+                if (Time.time < pending.ReadyTime)
+                {
+                    continue;
+                }
+
+                if (SpawnHorseInForest() != null)
+                {
+                    _pendingHorseRespawns.RemoveAt(i);
+                }
+                else
+                {
+                    pending.ReadyTime = Time.time + HorseSpawnRetrySeconds;
+                    _pendingHorseRespawns[i] = pending;
+                }
+            }
         }
 
 #if UNITY_EDITOR
@@ -218,30 +453,32 @@ namespace Civilization.Monsters
                 playerTransform = transform;
             }
 
-            GameObject plane = GameObject.Find("Plane (1)");
-            Renderer planeRenderer = plane != null ? plane.GetComponent<Renderer>() : null;
-            if (planeRenderer == null)
+            if (!_hasPlaneBounds && !TryCachePlaneBounds(false))
             {
-                Debug.LogWarning("Cannot spawn a test Dog without Plane (1).", this);
                 return;
             }
 
-            Bounds planeBounds = planeRenderer.bounds;
-            float padding = Mathf.Max(0f, spawnBoundaryPadding);
-            Vector3 forward = playerTransform.forward;
-            forward.y = 0f;
-            if (forward.sqrMagnitude < 0.001f)
-            {
-                forward = Vector3.forward;
-            }
-
+            Vector3 forward = GetFlatForward();
+            Bounds planeBounds = _planeBounds;
             Vector3 position = playerTransform.position + forward.normalized * 6f;
-            position.x = Mathf.Clamp(position.x, planeBounds.min.x + padding, planeBounds.max.x - padding);
-            position.z = Mathf.Clamp(position.z, planeBounds.min.z + padding, planeBounds.max.z - padding);
+            position.x = Mathf.Clamp(position.x, _minX, _maxX);
+            position.z = Mathf.Clamp(position.z, _minZ, _maxZ);
             position.y = planeBounds.max.y;
             SpawnMonster(MonsterSpecies.Dog, position, planeBounds);
             Debug.Log("Spawned an Editor-only test Dog near the player (F4).", this);
         }
 #endif
+
+        private Vector3 GetFlatForward()
+        {
+            Vector3 forward = playerTransform.forward;
+            forward.y = 0f;
+            if (forward.sqrMagnitude < 0.001f)
+            {
+                return Vector3.forward;
+            }
+
+            return forward.normalized;
+        }
     }
 }

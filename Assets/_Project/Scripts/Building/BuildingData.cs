@@ -10,7 +10,8 @@ namespace Civilization.Building
     {
         Home,
         Wall,
-        NpcHouse
+        NpcHouse,
+        Stable
     }
 
     /// <summary>

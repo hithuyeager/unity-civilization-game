@@ -188,6 +188,14 @@ namespace Civilization.UI
                     $"Clan Level: {_state.ClanLevel}   Houses: {houseCount}/{_state.ClanLevel}",
                     _readoutStyle);
 
+                int horseCount = _state.OwnedHorses != null ? _state.OwnedHorses.Count : 0;
+                int horseLimit = buildManager != null ? buildManager.HorseLimit : 1;
+                string stableStatus = _state.HasStable ? "Stable" : "No stable (G)";
+                GUI.Label(
+                    new Rect(320f, 128f, 360f, 22f),
+                    $"Horses: {horseCount}/{horseLimit}   {stableStatus}",
+                    _readoutStyle);
+
                 GUI.Label(
                     new Rect(20f, 152f, 520f, 22f),
                     $"Objective: {GetObjective()}",
@@ -224,12 +232,13 @@ namespace Civilization.UI
                     "L - Buy hex at player position\n" +
                     "U - Upgrade clan\n" +
                     "N - Place NPC house\n" +
+                    "G - Place Stable (owned land)\n" +
                     "E - Gather a nearby node\n" +
                     "1 - Use Berries\n" +
                     "2 - Use Healing Herb\n" +
                     "J - Melee combo (3 hits)\n" +
                     "Q - Dodge (20 Energy)\n" +
-                    "C - Capture weakened monster\n" +
+                    "C - Capture (horses need Stable + space)\n" +
                     "R - Repair nearby wall or gate\n" +
                     "T - Teleport Home\n" +
                     "F - Restore near Home",

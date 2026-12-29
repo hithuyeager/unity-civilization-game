@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using Civilization.Core;
+using Civilization.Monsters;
 using Civilization.World;
 using UnityEngine;
 using UnityEngine.Serialization;
@@ -30,6 +31,9 @@ namespace Civilization.Player
         public List<Vector3> NpcHousePositions = new();
         public Vector3 HomePosition;
         public bool HasHome;
+        public bool HasStable;
+        public Vector3 StablePosition;
+        public List<MonsterData> OwnedHorses = new();
         public bool DragonDefeated;
         public int ClanLevel = 1;
 
@@ -208,6 +212,11 @@ namespace Civilization.Player
             if (NpcHousePositions == null)
             {
                 NpcHousePositions = new List<Vector3>();
+            }
+
+            if (OwnedHorses == null)
+            {
+                OwnedHorses = new List<MonsterData>();
             }
 
             if (WallDamage == null)

@@ -37,6 +37,25 @@ namespace Civilization.Clan
         public IReadOnlyList<GameObject> NpcObjects => _npcObjects;
 
         /// <summary>
+        /// Gets the number of living male NPCs.
+        /// </summary>
+        public int MaleNpcCount
+        {
+            get
+            {
+                int count = 0;
+                for (int i = 0; i < _npcs.Count; i++)
+                {
+                    if (!_npcs[i].IsFemale)
+                    {
+                        count++;
+                    }
+                }
+                return count;
+            }
+        }
+
+        /// <summary>
         /// Gets whether NPCs have been unlocked by placing a house.
         /// </summary>
         public bool NpcsUnlocked { get; private set; }

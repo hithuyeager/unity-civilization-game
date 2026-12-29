@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using Civilization.Clan;
 using Civilization.Core;
+using Civilization.Monsters;
 using Civilization.Player;
 using Civilization.World;
 using UnityEngine;
@@ -22,6 +23,7 @@ namespace Civilization.Building
         [SerializeField, Min(0.5f)] private float placementDistance = 3f;
         [SerializeField] private bool freeBuildForTesting = true;
         [SerializeField, Min(0)] private int npcHouseWoodCost = 15;
+        [SerializeField, Min(0)] private int stableWoodCost = 20;
         [SerializeField, Min(1)] private int level2OwnedHexes = 2;
         [SerializeField, Min(0)] private int level2WoodCost = 20;
         [SerializeField, Min(1)] private int level3OwnedHexes = 4;
@@ -30,6 +32,8 @@ namespace Civilization.Building
         private readonly List<BuildingData> _buildings = new();
         private readonly List<HomeBuilding> _homes = new();
         private GameSaveManager _saveManager;
+        private GameObject _stableObject;
+        private GameObject _stableHorsesRoot;
 
         /// <summary>
         /// Gets the data for all buildings placed by this manager.
@@ -40,6 +44,16 @@ namespace Civilization.Building
         /// Gets the single Home managed by this player.
         /// </summary>
         public HomeBuilding Home => _homes.Count > 0 ? _homes[0] : null;
+
+        /// <summary>
+        /// Gets whether this clan has a stable.
+        /// </summary>
+        public bool HasStable => _stableObject != null;
+
+        /// <summary>
+        /// Gets the current horse limit from the NPC manager that creates the houses.
+        /// </summary>
+        public int HorseLimit => (npcManager != null ? npcManager.MaleNpcCount : 0) + 1;
 
         /// <summary>
         /// Gets the number of placed NPC houses.
@@ -138,6 +152,11 @@ namespace Civilization.Building
             if (keyboard.uKey.wasPressedThisFrame)
             {
                 TryUpgradeClan();
+            }
+
+            if (keyboard.gKey.wasPressedThisFrame)
+            {
+                PlaceStable();
             }
         }
 
@@ -294,6 +313,188 @@ namespace Civilization.Building
                     gameState.NpcHousePositions.Add(building.Position);
                 }
             }
+        }
+
+        /// <summary>
+        /// Recreates the saved stable and passive owned-horse visuals without charging resources.
+        /// </summary>
+        public void RestoreStableFromState(GameState gameState)
+        {
+            if (gameState == null)
+            {
+                throw new System.ArgumentNullException(nameof(gameState));
+            }
+
+            ClearStable();
+            if (!gameState.HasStable)
+            {
+                return;
+            }
+
+            _stableObject = CreateStableObject(gameState.StablePosition, Quaternion.identity);
+            AddBuildingData(BuildingType.Stable, _stableObject.transform);
+            RefreshStableHorseVisuals(gameState);
+        }
+
+        /// <summary>
+        /// Rebuilds the passive horse visuals shown at the stable from GameState.
+        /// </summary>
+        public void RefreshStableHorseVisuals(GameState gameState)
+        {
+            if (gameState == null)
+            {
+                throw new System.ArgumentNullException(nameof(gameState));
+            }
+
+            if (_stableHorsesRoot != null)
+            {
+                _stableHorsesRoot.SetActive(false);
+                Destroy(_stableHorsesRoot);
+                _stableHorsesRoot = null;
+            }
+
+            if (_stableObject == null)
+            {
+                return;
+            }
+
+            gameState.EnsureInitialized();
+            _stableHorsesRoot = new GameObject("Stable Horses");
+            _stableHorsesRoot.transform.SetParent(_stableObject.transform, false);
+
+            int horseCount = gameState.OwnedHorses.Count;
+            if (horseCount == 0)
+            {
+                return;
+            }
+
+            int rows = Mathf.CeilToInt(horseCount / 3f);
+            float corralLength = 2.4f + (rows - 1) * 1.8f;
+            CreateVisualCube(
+                _stableHorsesRoot.transform,
+                "Stable Corral",
+                new Vector3(0f, -1.2f, 2.1f + corralLength * 0.5f),
+                new Vector3(8f, 0.1f, corralLength),
+                new Color(0.68f, 0.52f, 0.3f),
+                false);
+
+            for (int i = 0; i < horseCount; i++)
+            {
+                int column = i % 3;
+                int row = i / 3;
+                MonsterData horse = gameState.OwnedHorses[i];
+                string horseName = horse != null && !string.IsNullOrEmpty(horse.Id)
+                    ? $"Stable Horse {horse.Id}"
+                    : $"Stable Horse {i + 1}";
+                GameObject horseVisual = CreateVisualCube(
+                    _stableHorsesRoot.transform,
+                    horseName,
+                    new Vector3((column - 1) * 2.4f, -0.65f, 3.2f + row * 1.8f),
+                    new Vector3(1.5f, 1.2f, 2f),
+                    new Color(0.48f, 0.27f, 0.12f),
+                    false);
+                horseVisual.transform.localRotation = Quaternion.Euler(0f, 90f, 0f);
+            }
+        }
+
+        private void ClearStable()
+        {
+            if (_stableObject != null)
+            {
+                _stableObject.SetActive(false);
+                Destroy(_stableObject);
+            }
+
+            _stableObject = null;
+            _stableHorsesRoot = null;
+            _buildings.RemoveAll(building => building.Type == BuildingType.Stable);
+        }
+
+        private void PlaceStable()
+        {
+            if (playerMover == null || landPurchaseManager == null)
+            {
+                Debug.LogError("Stable placement requires player and land references.", this);
+                return;
+            }
+
+            GameState state = playerMover.State;
+            if (Home == null || !state.HasHome)
+            {
+                Debug.Log("A main Home is required before placing a Stable.", this);
+                Civilization.UI.PlayerVitalsHud.ShowRefusedAction("Place Home first");
+                return;
+            }
+
+            if (HasStable || state.HasStable)
+            {
+                Debug.Log("Only one Stable is allowed per clan.", this);
+                Civilization.UI.PlayerVitalsHud.ShowRefusedAction("Stable already built");
+                return;
+            }
+
+            Vector3 forward = GetFlatForward();
+            Vector3 groundPosition = GetGroundPosition(forward);
+            if (!landPurchaseManager.TryGetHexAt(groundPosition, out HexCoord stableHex) ||
+                !landPurchaseManager.IsHexOwned(stableHex))
+            {
+                Debug.Log("The Stable must be placed on owned land.", this);
+                Civilization.UI.PlayerVitalsHud.ShowRefusedAction("Stable needs owned land");
+                return;
+            }
+
+            if (!freeBuildForTesting && !TryPayWood(stableWoodCost))
+            {
+                return;
+            }
+
+            Vector3 position = groundPosition + Vector3.up * 1.25f;
+            Quaternion rotation = Quaternion.LookRotation(forward, Vector3.up);
+            _stableObject = CreateStableObject(position, rotation);
+            state.HasStable = true;
+            state.StablePosition = position;
+            AddBuildingData(BuildingType.Stable, _stableObject.transform);
+            RefreshStableHorseVisuals(state);
+            _saveManager?.SaveNow();
+        }
+
+        private static GameObject CreateStableObject(Vector3 position, Quaternion rotation)
+        {
+            GameObject stableObject = new GameObject("Stable");
+            stableObject.transform.SetPositionAndRotation(position, rotation);
+            CreateVisualCube(
+                stableObject.transform,
+                "Stable Barn",
+                Vector3.zero,
+                new Vector3(4f, 2.5f, 3f),
+                new Color(0.55f, 0.34f, 0.18f));
+            return stableObject;
+        }
+
+        private static GameObject CreateVisualCube(
+            Transform parent,
+            string objectName,
+            Vector3 localPosition,
+            Vector3 localScale,
+            Color color,
+            bool keepCollider = true)
+        {
+            GameObject visual = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            visual.name = objectName;
+            visual.transform.SetParent(parent, false);
+            visual.transform.localPosition = localPosition;
+            visual.transform.localScale = localScale;
+            visual.GetComponent<Renderer>().material.color = color;
+            if (!keepCollider)
+            {
+                Collider visualCollider = visual.GetComponent<Collider>();
+                if (visualCollider != null)
+                {
+                    visualCollider.enabled = false;
+                    Destroy(visualCollider);
+                }
+            }
+            return visual;
         }
 
         private static GameObject CreateHomeObject(Vector3 position, Quaternion rotation)

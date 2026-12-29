@@ -42,6 +42,9 @@ namespace Civilization.Core
             public List<HexCoord> OwnedHexes = new();
             public Vector3 HomePosition;
             public bool HasHome;
+            public bool HasStable;
+            public Vector3 StablePosition;
+            public List<MonsterData> OwnedHorses = new();
             public bool DragonDefeated;
             public int Currency;
             public int ClanLevel = 1;
@@ -361,6 +364,9 @@ namespace Civilization.Core
                 OwnedHexes = state.OwnedHexes,
                 HomePosition = state.HomePosition,
                 HasHome = state.HasHome,
+                HasStable = state.HasStable,
+                StablePosition = state.StablePosition,
+                OwnedHorses = CloneOwnedHorses(state.OwnedHorses),
                 DragonDefeated = state.DragonDefeated,
                 Currency = state.Currency,
                 ClanLevel = Mathf.Clamp(state.ClanLevel, 1, 3),
@@ -396,6 +402,9 @@ namespace Civilization.Core
                 OwnedHexes = savedState.OwnedHexes,
                 HomePosition = savedState.HomePosition,
                 HasHome = savedState.HasHome,
+                HasStable = savedState.HasStable,
+                StablePosition = savedState.StablePosition,
+                OwnedHorses = CloneOwnedHorses(savedState.OwnedHorses),
                 DragonDefeated = savedState.DragonDefeated,
                 Currency = savedState.Currency,
                 ClanLevel = savedState.ClanLevel >= 1 ? Mathf.Clamp(savedState.ClanLevel, 1, 3) : 1,
@@ -423,6 +432,7 @@ namespace Civilization.Core
                 state.Inventory == null ||
                 state.OwnedHexes == null ||
                 state.NpcHousePositions == null ||
+                state.OwnedHorses == null ||
                 state.WallDamage == null ||
                 !IsFinite(state.Position) ||
                 !IsFinite(state.HomePosition))
@@ -453,6 +463,26 @@ namespace Civilization.Core
                 if (!IsFinite(housePosition) ||
                     !uniqueHousePositions.Add(housePosition) ||
                     uniqueHousePositions.Count > state.ClanLevel)
+                {
+                    return false;
+                }
+            }
+
+            // Owned horses are intentionally not capped here; over-limit captures must survive loading.
+            var uniqueHorseIds = new HashSet<string>(StringComparer.Ordinal);
+            foreach (MonsterData horse in state.OwnedHorses)
+            {
+                if (horse == null ||
+                    horse.Species != MonsterSpecies.Horse ||
+                    string.IsNullOrWhiteSpace(horse.Id) ||
+                    !uniqueHorseIds.Add(horse.Id) ||
+                    !horse.IsCaptured ||
+                    !IsFinite(horse.CurrentHp) ||
+                    !IsFinite(horse.MaxHp) ||
+                    horse.MaxHp <= 0f ||
+                    horse.CurrentHp <= 0f ||
+                    horse.CurrentHp > horse.MaxHp ||
+                    !IsFinite(horse.Position))
                 {
                     return false;
                 }
@@ -505,6 +535,15 @@ namespace Civilization.Core
             {
                 HexCoord homeHex = _gridManager.WorldToHex(state.HomePosition);
                 if (!_gridManager.Tiles.ContainsKey(homeHex) || !state.OwnedHexes.Contains(homeHex))
+                {
+                    return false;
+                }
+            }
+
+            if (state.HasStable)
+            {
+                HexCoord stableHex = _gridManager.WorldToHex(state.StablePosition);
+                if (!_gridManager.Tiles.ContainsKey(stableHex) || !state.OwnedHexes.Contains(stableHex))
                 {
                     return false;
                 }
@@ -656,6 +695,10 @@ namespace Civilization.Core
             state.OwnedHexes.AddRange(loadedState.OwnedHexes);
             state.HomePosition = loadedState.HomePosition;
             state.HasHome = loadedState.HasHome;
+            state.HasStable = loadedState.HasStable;
+            state.StablePosition = loadedState.StablePosition;
+            state.OwnedHorses.Clear();
+            state.OwnedHorses.AddRange(CloneOwnedHorses(loadedState.OwnedHorses));
             state.DragonDefeated = loadedState.DragonDefeated;
             state.Currency = loadedState.Currency;
             state.ClanLevel = Mathf.Clamp(loadedState.ClanLevel, 1, 3);
@@ -682,6 +725,9 @@ namespace Civilization.Core
             state.Position = _playerMover.transform.position;
             state.HomePosition = Vector3.zero;
             state.HasHome = false;
+            state.HasStable = false;
+            state.StablePosition = Vector3.zero;
+            state.OwnedHorses.Clear();
             state.DragonDefeated = false;
             state.SetHealth(state.MaxHealth);
             state.SetEnergy(state.MaxEnergy);
@@ -705,6 +751,7 @@ namespace Civilization.Core
 
             _buildManager.RestoreHomeFromState(state);
             _buildManager.RestoreNpcHousesFromState(state);
+            _buildManager.RestoreStableFromState(state);
             _dragonSpawner.RestoreDragonState(state.DragonDefeated);
         }
 
@@ -724,7 +771,39 @@ namespace Civilization.Core
             _landPurchaseManager.RestoreFromState(state);
             _buildManager.RestoreHomeFromState(state);
             _buildManager.RestoreNpcHousesFromState(state);
+            _buildManager.RestoreStableFromState(state);
             _dragonSpawner.RestoreDragonState(false);
+        }
+
+        private static List<MonsterData> CloneOwnedHorses(List<MonsterData> horses)
+        {
+            var copy = new List<MonsterData>();
+            if (horses == null)
+            {
+                return copy;
+            }
+
+            for (int i = 0; i < horses.Count; i++)
+            {
+                MonsterData horse = horses[i];
+                if (horse == null)
+                {
+                    copy.Add(null);
+                    continue;
+                }
+
+                copy.Add(new MonsterData
+                {
+                    Id = horse.Id,
+                    Species = horse.Species,
+                    CurrentHp = horse.CurrentHp,
+                    MaxHp = horse.MaxHp,
+                    Position = horse.Position,
+                    IsCaptured = horse.IsCaptured
+                });
+            }
+
+            return copy;
         }
 
         private static bool IsFinite(Vector3 value)

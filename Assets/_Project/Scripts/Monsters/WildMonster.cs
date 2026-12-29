@@ -12,6 +12,7 @@ namespace Civilization.Monsters
     {
         private const float BoundaryPadding = 2f;
         private const float FleeDistance = 12f;
+        private const float HabitatSampleSpacing = 0.5f;
         private const float FleeDuration = 3f;
         private const float FleeSpeedMultiplier = 2f;
         private const float CaptureThreshold = 0.35f;
@@ -68,6 +69,14 @@ namespace Civilization.Monsters
         private Vector3 _baseScale;
         private bool _visualsCached;
         private float _hitFlashRemaining;
+        private HexGridManager _habitatGrid;
+        private BiomeType _requiredBiome;
+        private bool _hasBiomeConstraint;
+
+        /// <summary>
+        /// Raised once when this wild monster is destroyed without being captured.
+        /// </summary>
+        public event Action<WildMonster> Lost;
 
         public MonsterData Data => data;
         public bool IsCaptured => data != null && data.IsCaptured;
@@ -146,22 +155,30 @@ namespace Civilization.Monsters
             }
 
             float speed = moveSpeed * (_isFleeing ? FleeSpeedMultiplier : 1f);
-            Vector3 nextPosition = Vector3.MoveTowards(
+            Vector3 nextPosition = ClampToPlayfield(Vector3.MoveTowards(
                 transform.position,
                 _targetPosition,
-                speed * deltaTime);
-            if (_landPurchaseManager != null &&
-                _landPurchaseManager.IsMonsterBlockedByPerimeter(
-                    transform.position,
-                    nextPosition))
+                speed * deltaTime));
+            if (!IsPathAllowed(transform.position, nextPosition))
             {
-                _targetPosition = transform.position;
-                _pauseTimer = UnityEngine.Random.Range(0.35f, 1.25f);
+                if (_isFleeing)
+                {
+                    _targetPosition = ChooseFleeTargetPosition();
+                }
+                else if (_hasBiomeConstraint)
+                {
+                    _targetPosition = ChooseTargetPosition();
+                }
+                else
+                {
+                    _targetPosition = transform.position;
+                    _pauseTimer = UnityEngine.Random.Range(0.35f, 1.25f);
+                }
                 data.Position = transform.position;
                 return;
             }
 
-            transform.position = ClampToPlayfield(nextPosition);
+            transform.position = nextPosition;
             data.Position = transform.position;
 
             if ((transform.position - _targetPosition).sqrMagnitude <= 0.01f)
@@ -260,6 +277,21 @@ namespace Civilization.Monsters
         }
 
         /// <summary>
+        /// Constrains this monster to Forest hexes. Used for wild horses.
+        /// </summary>
+        public void ConfigureForestHabitat(HexGridManager gridManager)
+        {
+            if (gridManager == null)
+            {
+                throw new ArgumentNullException(nameof(gridManager));
+            }
+
+            _habitatGrid = gridManager;
+            _requiredBiome = BiomeType.Forest;
+            _hasBiomeConstraint = true;
+        }
+
+        /// <summary>
         /// Lowers this monster's current HP and logs the remaining amount.
         /// </summary>
         public void TakeDamage(float amount)
@@ -279,12 +311,7 @@ namespace Civilization.Monsters
             Debug.Log($"{data.Species} HP: {data.CurrentHp}/{data.MaxHp}.", this);
             if (data.CurrentHp <= 0f)
             {
-                _isDead = true;
-                _isFleeing = false;
-                _isChasing = false;
-                CancelDogAttack();
-                data.Position = transform.position;
-                Destroy(gameObject);
+                RemoveAsLost();
                 return;
             }
 
@@ -316,6 +343,66 @@ namespace Civilization.Monsters
             data.IsCaptured = true;
             data.Position = transform.position;
             return true;
+        }
+
+        /// <summary>
+        /// Returns whether a horse is above zero HP and strictly below the supplied HP ratio.
+        /// </summary>
+        public bool IsHorseCapturable(float hpThreshold)
+        {
+            if (data == null ||
+                data.Species != MonsterSpecies.Horse ||
+                data.IsCaptured ||
+                _isDead ||
+                data.MaxHp <= 0f ||
+                data.CurrentHp <= 0f)
+            {
+                return false;
+            }
+
+            double ratio = (double)data.CurrentHp / data.MaxHp;
+            return ratio < (double)Mathf.Clamp01(hpThreshold);
+        }
+
+        /// <summary>
+        /// Rolls a horse capture attempt. A failed roll destroys the horse as a loss.
+        /// </summary>
+        public bool TryCaptureHorse(float hpThreshold, float successChance)
+        {
+            if (!IsHorseCapturable(hpThreshold))
+            {
+                return false;
+            }
+
+            float chance = Mathf.Clamp01(successChance);
+            bool captured = chance >= 1f ||
+                            (chance > 0f && UnityEngine.Random.value < chance);
+            if (!captured)
+            {
+                data.CurrentHp = 0f;
+                RemoveAsLost();
+                return false;
+            }
+
+            data.IsCaptured = true;
+            data.Position = transform.position;
+            return true;
+        }
+
+        private void RemoveAsLost()
+        {
+            if (data == null)
+            {
+                return;
+            }
+
+            _isDead = true;
+            _isFleeing = false;
+            _isChasing = false;
+            CancelDogAttack();
+            data.Position = transform.position;
+            Lost?.Invoke(this);
+            Destroy(gameObject);
         }
 
         private bool UpdateDogCombat(float deltaTime)
@@ -537,8 +624,101 @@ namespace Civilization.Monsters
 
         private Vector3 ChooseTargetPosition()
         {
-            Vector2 offset = UnityEngine.Random.insideUnitCircle * roamingRadius;
-            return ClampToPlayfield(_spawnPosition + new Vector3(offset.x, 0f, offset.y));
+            if (_hasBiomeConstraint)
+            {
+                return ChooseHabitatTargetPosition();
+            }
+
+            for (int attempt = 0; attempt < 12; attempt++)
+            {
+                Vector2 offset = UnityEngine.Random.insideUnitCircle * roamingRadius;
+                Vector3 candidate = ClampToPlayfield(
+                    _spawnPosition + new Vector3(offset.x, 0f, offset.y));
+                if (IsInsideHabitat(candidate))
+                {
+                    return candidate;
+                }
+            }
+
+            return _spawnPosition;
+        }
+
+        private Vector3 ChooseHabitatTargetPosition()
+        {
+            Vector3 origin = transform.position;
+            float radius = Mathf.Max(roamingRadius, 0.5f);
+            for (int attempt = 0; attempt < 32; attempt++)
+            {
+                Vector2 offset = UnityEngine.Random.insideUnitCircle * radius;
+                Vector3 candidate = ClampToPlayfield(origin + new Vector3(offset.x, 0f, offset.y));
+                if ((candidate - origin).sqrMagnitude < 0.01f || !IsPathAllowed(origin, candidate))
+                {
+                    continue;
+                }
+
+                return candidate;
+            }
+
+            int startAngleIndex = UnityEngine.Random.Range(0, 16);
+            for (int ring = 0; ring < 3; ring++)
+            {
+                float ringRadius = radius * (1f - ring * 0.3f);
+                for (int i = 0; i < 16; i++)
+                {
+                    float angle = (startAngleIndex + i) * (Mathf.PI * 2f / 16f);
+                    Vector3 candidate = ClampToPlayfield(origin + new Vector3(
+                        Mathf.Cos(angle) * ringRadius,
+                        0f,
+                        Mathf.Sin(angle) * ringRadius));
+                    if ((candidate - origin).sqrMagnitude < 0.01f || !IsPathAllowed(origin, candidate))
+                    {
+                        continue;
+                    }
+
+                    return candidate;
+                }
+            }
+
+            return origin;
+        }
+
+        private bool IsInsideHabitat(Vector3 position)
+        {
+            if (!_hasBiomeConstraint)
+            {
+                return true;
+            }
+
+            return _habitatGrid != null &&
+                   _habitatGrid.Tiles.TryGetValue(_habitatGrid.WorldToHex(position), out HexTileData tile) &&
+                   tile.Biome == _requiredBiome;
+        }
+
+        private bool IsPathAllowed(Vector3 from, Vector3 to)
+        {
+            if (_hasBiomeConstraint && !IsPathInsideHabitat(from, to))
+            {
+                return false;
+            }
+
+            return _landPurchaseManager == null ||
+                   !_landPurchaseManager.IsMonsterBlockedByPerimeter(from, to);
+        }
+
+        private bool IsPathInsideHabitat(Vector3 from, Vector3 to)
+        {
+            float distance = FlatDistance(from, to);
+            int steps = Mathf.Max(1, Mathf.CeilToInt(distance / HabitatSampleSpacing));
+            for (int i = 1; i <= steps; i++)
+            {
+                Vector3 sample = Vector3.Lerp(from, to, (float)i / steps);
+                if (!IsInsideHabitat(sample))
+                {
+                    return false;
+                }
+            }
+
+            return true;
         }
 
         private Vector3 ChooseFleeTargetPosition()
@@ -552,6 +732,11 @@ namespace Civilization.Monsters
             }
 
             awayFromPlayer.Normalize();
+            if (_hasBiomeConstraint)
+            {
+                return ChooseHabitatFleeTargetPosition(awayFromPlayer);
+            }
+
             Vector3 bestTarget = transform.position;
             float bestScore = float.NegativeInfinity;
             ConsiderFleeDirection(awayFromPlayer, awayFromPlayer, ref bestTarget, ref bestScore);
@@ -563,6 +748,52 @@ namespace Civilization.Monsters
             return bestScore > float.NegativeInfinity ? bestTarget : ChooseTargetPosition();
         }
 
+        private Vector3 ChooseHabitatFleeTargetPosition(Vector3 awayFromPlayer)
+        {
+            Vector3 origin = transform.position;
+            Vector3 bestTarget = origin;
+            float bestScore = float.NegativeInfinity;
+            float[] distanceFractions = { 1f, 0.65f, 0.35f };
+            ConsiderHabitatFleeDirection(awayFromPlayer, awayFromPlayer, distanceFractions, ref bestTarget, ref bestScore);
+            const int directionCount = 24;
+            for (int i = 0; i < directionCount; i++)
+            {
+                float angle = i * (Mathf.PI * 2f / directionCount);
+                Vector3 direction = new Vector3(Mathf.Cos(angle), 0f, Mathf.Sin(angle));
+                ConsiderHabitatFleeDirection(direction, awayFromPlayer, distanceFractions, ref bestTarget, ref bestScore);
+            }
+
+            return bestScore > float.NegativeInfinity ? bestTarget : ChooseHabitatTargetPosition();
+        }
+
+        private void ConsiderHabitatFleeDirection(
+            Vector3 direction,
+            Vector3 awayFromPlayer,
+            float[] distanceFractions,
+            ref Vector3 bestTarget,
+            ref float bestScore)
+        {
+            Vector3 origin = transform.position;
+            for (int i = 0; i < distanceFractions.Length; i++)
+            {
+                Vector3 candidate = ClampToPlayfield(origin + direction * (FleeDistance * distanceFractions[i]));
+                Vector3 displacement = candidate - origin;
+                displacement.y = 0f;
+                float distance = displacement.magnitude;
+                if (distance <= 0.1f || !IsPathAllowed(origin, candidate))
+                {
+                    continue;
+                }
+
+                float score = Vector3.Dot(displacement / distance, awayFromPlayer) * distance;
+                if (score > bestScore)
+                {
+                    bestScore = score;
+                    bestTarget = candidate;
+                }
+            }
+        }
+
         private void ConsiderFleeDirection(
             Vector3 direction,
             Vector3 awayFromPlayer,
@@ -570,6 +801,11 @@ namespace Civilization.Monsters
             ref float bestScore)
         {
             Vector3 candidate = ClampToPlayfield(transform.position + direction * FleeDistance);
+            if (!IsInsideHabitat(candidate))
+            {
+                return;
+            }
+
             Vector3 displacement = candidate - transform.position;
             displacement.y = 0f;
             float distance = displacement.magnitude;
