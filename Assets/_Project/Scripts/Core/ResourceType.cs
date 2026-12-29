@@ -10,7 +10,9 @@ namespace Civilization.Core
         Water,
         Wood,
         Coal,
-        Gold
+        Gold,
+        Berries,
+        HealingHerb
     }
 
     public static class ItemIds
@@ -19,6 +21,8 @@ namespace Civilization.Core
         public const string Wood = "wood";
         public const string Coal = "coal";
         public const string Gold = "gold";
+        public const string Berries = "berries";
+        public const string HealingHerb = "healing_herb";
 
         /// <summary>
         /// Maps a resource kind to its stable inventory item ID.
@@ -31,6 +35,8 @@ namespace Civilization.Core
                 ResourceType.Wood => Wood,
                 ResourceType.Coal => Coal,
                 ResourceType.Gold => Gold,
+                ResourceType.Berries => Berries,
+                ResourceType.HealingHerb => HealingHerb,
                 _ => throw new ArgumentOutOfRangeException(nameof(resourceType), resourceType, "Unknown resource type.")
             };
         }

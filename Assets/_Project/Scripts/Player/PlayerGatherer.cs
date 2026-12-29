@@ -52,7 +52,22 @@ namespace Civilization.Player
         private void Update()
         {
             Keyboard keyboard = Keyboard.current;
-            if (keyboard == null || !keyboard.eKey.wasPressedThisFrame)
+            if (keyboard == null)
+            {
+                return;
+            }
+
+            if (keyboard.digit1Key.wasPressedThisFrame)
+            {
+                UseConsumable(ItemIds.Berries);
+            }
+
+            if (keyboard.digit2Key.wasPressedThisFrame)
+            {
+                UseConsumable(ItemIds.HealingHerb);
+            }
+
+            if (!keyboard.eKey.wasPressedThisFrame)
             {
                 return;
             }
@@ -82,6 +97,21 @@ namespace Civilization.Player
 
                 Debug.Log($"Inventory: {_inventory}", this);
             }
+        }
+
+        private void UseConsumable(string itemId)
+        {
+            for (int i = 0; i < itemDefinitions.Length; i++)
+            {
+                ItemDefinition definition = itemDefinitions[i];
+                if (definition != null && definition.Id == itemId)
+                {
+                    _playerMover.State.TryUseConsumable(definition, _inventory);
+                    return;
+                }
+            }
+
+            Debug.LogError($"PlayerGatherer is missing the ItemDefinition for '{itemId}'.", this);
         }
 
         private ResourceNode FindNearestNode()

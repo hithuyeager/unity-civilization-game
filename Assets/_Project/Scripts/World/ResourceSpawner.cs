@@ -31,6 +31,10 @@ namespace Civilization.World
             Vector3 center = gridManager.HexToWorld(coord);
             switch (biome)
             {
+                case BiomeType.Grassland:
+                    SpawnNode(ResourceType.Berries, PrimitiveType.Sphere, center, new Vector3(-1.25f, 0f, 0f), new Color(0.35f, 0.62f, 0.18f));
+                    SpawnNode(ResourceType.Berries, PrimitiveType.Sphere, center, new Vector3(1.25f, 0f, 0f), new Color(0.72f, 0.16f, 0.24f));
+                    break;
                 case BiomeType.RiverLake:
                     SpawnNode(ResourceType.Water, PrimitiveType.Cylinder, center, new Vector3(-1.25f, 0f, 0f), Color.blue);
                     SpawnNode(ResourceType.Water, PrimitiveType.Cylinder, center, new Vector3(1.25f, 0f, 0f), Color.cyan);
@@ -38,6 +42,8 @@ namespace Civilization.World
                 case BiomeType.Forest:
                     SpawnNode(ResourceType.Wood, PrimitiveType.Cylinder, center, new Vector3(-1.25f, 0f, 0f), new Color(0.45f, 0.24f, 0.1f));
                     SpawnNode(ResourceType.Wood, PrimitiveType.Cylinder, center, new Vector3(1.25f, 0f, 0f), new Color(0.2f, 0.45f, 0.15f));
+                    SpawnNode(ResourceType.Berries, PrimitiveType.Sphere, center, new Vector3(0f, 0f, -1.25f), new Color(0.68f, 0.12f, 0.2f));
+                    SpawnNode(ResourceType.HealingHerb, PrimitiveType.Capsule, center, new Vector3(0f, 0f, 1.25f), new Color(0.25f, 0.68f, 0.26f));
                     break;
                 case BiomeType.Mountain:
                     SpawnNode(ResourceType.Coal, PrimitiveType.Cube, center, new Vector3(-1.25f, 0f, 0f), new Color(0.2f, 0.2f, 0.2f));
@@ -59,7 +65,11 @@ namespace Civilization.World
             nodeObject.transform.position = center + offset + Vector3.up * (nodeSize * 0.5f);
             nodeObject.transform.localScale = primitiveType == PrimitiveType.Cylinder
                 ? new Vector3(nodeSize, nodeSize * 0.5f, nodeSize)
-                : Vector3.one * nodeSize;
+                : primitiveType == PrimitiveType.Sphere
+                    ? new Vector3(nodeSize, nodeSize * 0.8f, nodeSize)
+                    : primitiveType == PrimitiveType.Capsule
+                        ? new Vector3(nodeSize * 0.55f, nodeSize, nodeSize * 0.55f)
+                        : Vector3.one * nodeSize;
 
             Renderer nodeRenderer = nodeObject.GetComponent<Renderer>();
             nodeRenderer.material.color = color;

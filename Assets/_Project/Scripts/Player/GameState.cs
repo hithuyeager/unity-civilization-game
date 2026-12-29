@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using Civilization.Core;
 using Civilization.World;
 using UnityEngine;
 using UnityEngine.Serialization;
@@ -91,6 +92,58 @@ namespace Civilization.Player
 
             energy = clamped;
             EnergyChanged?.Invoke(energy, maxEnergy);
+        }
+
+        /// <summary>
+        /// Consumes one configured consumable and restores its target stat unless that stat is full.
+        /// </summary>
+        public bool TryUseConsumable(ItemDefinition definition, PlayerInventory inventory)
+        {
+            if (definition == null)
+            {
+                throw new ArgumentNullException(nameof(definition));
+            }
+
+            if (inventory == null)
+            {
+                throw new ArgumentNullException(nameof(inventory));
+            }
+
+            if (definition.Category != ItemCategory.Consumable ||
+                definition.RestoreAmount <= 0f ||
+                !IsFinite(definition.RestoreAmount))
+            {
+                return false;
+            }
+
+            switch (definition.UseEffect)
+            {
+                case ItemUseEffect.RestoreHealth when Health < MaxHealth:
+                case ItemUseEffect.RestoreEnergy when Energy < MaxEnergy:
+                    break;
+                default:
+                    return false;
+            }
+
+            var cost = new Dictionary<string, int>
+            {
+                { definition.Id, 1 }
+            };
+            if (!inventory.Spend(cost))
+            {
+                return false;
+            }
+
+            if (definition.UseEffect == ItemUseEffect.RestoreHealth)
+            {
+                SetHealth(Health + definition.RestoreAmount);
+            }
+            else
+            {
+                SetEnergy(Energy + definition.RestoreAmount);
+            }
+
+            return true;
         }
 
         /// <summary>

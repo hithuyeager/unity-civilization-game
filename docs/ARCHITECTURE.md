@@ -4,6 +4,7 @@
 
 - Store static definitions and configuration in `ScriptableObject` assets under `Assets/_Project/Data`.
 - Define inventory items with `ItemDefinition` assets and stable IDs; store item-ID stacks in `GameState`.
+- Mark Berries and Healing Herb as `Consumable` items with configured restore effects and values.
 - Keep simulation state and rules in plain C# types, independent of scene objects and Unity lifecycle.
 - Use `MonoBehaviour` components for presentation, input translation, and Unity lifecycle integration; they must not own authoritative simulation state or gameplay rules.
 - Keep one serializable `GameState` as the authoritative root for runtime simulation state.
@@ -20,8 +21,15 @@
 
 - Store Health, Energy, and their configurable maximums (default `100`) in `GameState`; clamp changes to `0..maximum` and publish C# change events for HUD/presentation.
 - Scale walking speed by `baseSpeed * (0.70 + 0.30 * Energy / maxEnergy)`. Sprinting multiplies that speed and drains `10` Energy per second only while the player actually moves; each grounded jump costs `10` Energy. Walking and jumping remain available at zero Energy.
-- Dragon attacks reduce Health. Reaching zero triggers one respawn at the Home position, or the initial start position when no Home exists; restore full Health/Energy and remove `floor(25%)` of each carried raw resource.
-- Show Health and Energy bars with numeric values. In the Editor, `F1` damages Health, `F2` drains Energy, and `F3` refills both. No food or medicine mechanics are defined yet.
+- Dragon attacks reduce Health. Reaching zero triggers one respawn at the Home position, or the initial start position when no Home exists; restore full Health/Energy and remove `floor(25%)` of each carried raw resource. Consumables are not lost.
+- Show Health and Energy bars with numeric values. In the Editor, `F1` damages Health, `F2` drains Energy, and `F3` refills both.
+
+## Food and medicine
+
+- Gather nodes with `E` within range: Berry bushes spawn in grassland and forest biomes; Healing Herb plants spawn in forests.
+- Press `1` to consume one Berries for `20` Energy, or `2` to consume one Healing Herb for `25` Health. Restore values are configured on each `ItemDefinition` and clamp to the target maximum.
+- Do not consume an item when its count is zero or its target stat is already full. The HUD shows both consumable counts.
+- Consumable stacks persist through the existing versioned inventory save; older saves without these item IDs load with counts of zero.
 
 ## Persistence
 

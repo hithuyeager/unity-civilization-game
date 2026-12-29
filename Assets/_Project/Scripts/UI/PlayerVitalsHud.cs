@@ -1,3 +1,4 @@
+using Civilization.Core;
 using Civilization.Player;
 using UnityEngine;
 using UnityEngine.InputSystem;
@@ -16,6 +17,7 @@ namespace Civilization.UI
         [SerializeField] private ThirdPersonLandMover playerMover;
 
         private GameState _state;
+        private PlayerGatherer _playerGatherer;
         private GUIStyle _readoutStyle;
         private float _health;
         private float _maxHealth;
@@ -37,6 +39,12 @@ namespace Civilization.UI
             }
 
             _state = playerMover.State;
+            _playerGatherer = playerMover.GetComponent<PlayerGatherer>();
+            if (_playerGatherer == null)
+            {
+                Debug.LogError("PlayerVitalsHud requires a PlayerGatherer to display consumable counts.", this);
+            }
+
             _state.HealthChanged += UpdateHealth;
             _state.EnergyChanged += UpdateEnergy;
             UpdateHealth(_state.Health, _state.MaxHealth);
@@ -98,8 +106,19 @@ namespace Civilization.UI
 
             DrawBar(new Rect(20f, 20f, 260f, 24f), "Health", _health, _maxHealth, HealthColor);
             DrawBar(new Rect(20f, 50f, 260f, 24f), "Energy", _energy, _maxEnergy, EnergyColor);
+            if (_playerGatherer != null && _playerGatherer.Inventory != null)
+            {
+                GUI.Label(
+                    new Rect(20f, 80f, 260f, 22f),
+                    $"Berries (1): {_playerGatherer.Inventory.GetAmount(ItemIds.Berries)}",
+                    _readoutStyle);
+                GUI.Label(
+                    new Rect(20f, 104f, 260f, 22f),
+                    $"Healing Herb (2): {_playerGatherer.Inventory.GetAmount(ItemIds.HealingHerb)}",
+                    _readoutStyle);
+            }
 #if UNITY_EDITOR
-            GUI.Label(new Rect(20f, 80f, 360f, 22f), "F1: damage Health   F2: drain Energy   F3: refill both", _readoutStyle);
+            GUI.Label(new Rect(20f, 130f, 360f, 22f), "F1: damage Health   F2: drain Energy   F3: refill both", _readoutStyle);
 #endif
         }
 
