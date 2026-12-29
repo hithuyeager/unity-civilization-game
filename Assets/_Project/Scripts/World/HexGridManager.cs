@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.Rendering;
 
 namespace Civilization.World
 {
@@ -9,6 +10,16 @@ namespace Civilization.World
     /// </summary>
     public class HexGridManager : MonoBehaviour
     {
+        public const float RegionGroundY = 0.1f;
+        private const float GroundVisualInset = 0.97f;
+        private static readonly Color[] BiomeGroundColors =
+        {
+            new Color(0.42f, 0.62f, 0.3f),
+            new Color(0.2f, 0.4f, 0.2f),
+            new Color(0.25f, 0.5f, 0.62f),
+            new Color(0.45f, 0.42f, 0.38f)
+        };
+
         private readonly IReadOnlyList<HexCoord> _neighborOffsets = Array.AsReadOnly(new[]
         {
             new HexCoord(1, 0),
@@ -25,6 +36,9 @@ namespace Civilization.World
         [SerializeField] private Transform playerTransform;
 
         private readonly Dictionary<HexCoord, HexTileData> _tiles = new();
+        private readonly List<Material> _regionGroundMaterials = new();
+        private readonly List<Mesh> _regionGroundMeshes = new();
+        private GameObject _regionGroundRoot;
         private HexCoord _lastPlayerHex;
         private bool _hasLastHex;
 
@@ -66,6 +80,7 @@ namespace Civilization.World
         /// </summary>
         public void GenerateGrid()
         {
+            ClearRegionGroundVisuals();
             _tiles.Clear();
             for (int q = -gridRadius; q <= gridRadius; q++)
             {
@@ -74,20 +89,182 @@ namespace Civilization.World
                 for (int r = r1; r <= r2; r++)
                 {
                     HexCoord coord = new HexCoord(q, r);
-                    bool isStartHex = q == 0 && r == 0;
-                    BiomeType biome = isStartHex ? BiomeType.Grassland : PickBiome(q, r);
-                    _tiles[coord] = new HexTileData(coord, biome, isOwned: isStartHex, ownerId: isStartHex ? 1UL : 0UL);
+                    _tiles[coord] = new HexTileData(coord, PickBiome(coord));
                 }
+            }
+
+            RebuildRegionGroundVisuals();
+        }
+
+        private BiomeType PickBiome(HexCoord coord)
+        {
+            if (coord.q == 0 && coord.r == 0)
+            {
+                return BiomeType.Grassland;
+            }
+
+            Vector3 center = HexToWorld(coord);
+            float angle = Mathf.Atan2(center.z, center.x);
+            float distorted = angle
+                + 0.16f * Mathf.Sin(angle * 2f + 0.7f)
+                + 0.06f * Mathf.Sin(angle * 5f + 0.2f);
+            distorted = Mathf.Repeat(distorted, Mathf.PI * 2f);
+            float sectorDegrees = distorted * Mathf.Rad2Deg;
+
+            BiomeType sector;
+            if (sectorDegrees < 60f || sectorDegrees >= 300f)
+            {
+                sector = BiomeType.Forest;
+            }
+            else if (sectorDegrees < 180f)
+            {
+                sector = BiomeType.Mountain;
+            }
+            else
+            {
+                sector = BiomeType.RiverLake;
+            }
+
+            int distance = Mathf.Max(
+                Mathf.Abs(coord.q),
+                Mathf.Max(Mathf.Abs(coord.r), Mathf.Abs(coord.q + coord.r)));
+            float innerRadius = sector == BiomeType.Forest
+                ? 0.55f + 0.15f * Mathf.Sin(angle * 4f + 0.4f)
+                : 2.0f + 0.45f * Mathf.Sin(angle * 3f + 0.8f)
+                    + 0.2f * Mathf.Sin(angle * 5f + 0.3f);
+            return distance <= innerRadius ? BiomeType.Grassland : sector;
+        }
+
+        private void RebuildRegionGroundVisuals()
+        {
+            _regionGroundRoot = new GameObject("Region Ground");
+            _regionGroundRoot.transform.SetPositionAndRotation(Vector3.zero, Quaternion.identity);
+
+            foreach (BiomeType biome in Enum.GetValues(typeof(BiomeType)))
+            {
+                var vertices = new List<Vector3>();
+                var triangles = new List<int>();
+                foreach (KeyValuePair<HexCoord, HexTileData> entry in _tiles)
+                {
+                    if (entry.Value.Biome != biome)
+                    {
+                        continue;
+                    }
+
+                    Vector3 center = HexToWorld(entry.Key);
+                    center.y = RegionGroundY;
+                    int centerIndex = vertices.Count;
+                    vertices.Add(center);
+                    float radius = hexRadius * GroundVisualInset;
+                    for (int edge = 0; edge < 6; edge++)
+                    {
+                        float angle = edge * 60f * Mathf.Deg2Rad;
+                        vertices.Add(new Vector3(
+                            center.x + Mathf.Cos(angle) * radius,
+                            RegionGroundY,
+                            center.z + Mathf.Sin(angle) * radius));
+                    }
+
+                    for (int edge = 0; edge < 6; edge++)
+                    {
+                        int current = centerIndex + 1 + edge;
+                        int next = centerIndex + 1 + ((edge + 1) % 6);
+                        triangles.Add(centerIndex);
+                        triangles.Add(next);
+                        triangles.Add(current);
+                    }
+                }
+
+                if (vertices.Count == 0)
+                {
+                    continue;
+                }
+
+                var mesh = new Mesh
+                {
+                    name = $"{biome} Region Ground"
+                };
+                mesh.SetVertices(vertices);
+                mesh.SetTriangles(triangles, 0);
+                mesh.RecalculateNormals();
+                mesh.RecalculateBounds();
+                _regionGroundMeshes.Add(mesh);
+
+                var visual = new GameObject($"{biome} Ground");
+                visual.transform.SetParent(_regionGroundRoot.transform, false);
+                visual.AddComponent<MeshFilter>().sharedMesh = mesh;
+                MeshRenderer renderer = visual.AddComponent<MeshRenderer>();
+                Material material = CreateGroundMaterial(biome);
+                _regionGroundMaterials.Add(material);
+                renderer.sharedMaterial = material;
+                renderer.shadowCastingMode = ShadowCastingMode.Off;
+                renderer.receiveShadows = false;
             }
         }
 
-        private BiomeType PickBiome(int q, int r)
+        private static Material CreateGroundMaterial(BiomeType biome)
         {
-            int hash = Mathf.Abs(q * 73856093 ^ r * 19349663) % 10;
-            if (hash < 4) return BiomeType.Grassland;
-            if (hash < 7) return BiomeType.Forest;
-            if (hash < 9) return BiomeType.RiverLake;
-            return BiomeType.Mountain;
+            Shader shader = Shader.Find("Universal Render Pipeline/Lit")
+                ?? Shader.Find("Universal Render Pipeline/Unlit")
+                ?? Shader.Find("Unlit/Color")
+                ?? Shader.Find("Sprites/Default");
+            var material = new Material(shader);
+            Color color = BiomeGroundColors[(int)biome];
+            if (material.HasProperty("_BaseColor"))
+            {
+                material.SetColor("_BaseColor", color);
+            }
+
+            if (material.HasProperty("_Color"))
+            {
+                material.SetColor("_Color", color);
+            }
+
+            if (material.HasProperty("_Smoothness"))
+            {
+                material.SetFloat("_Smoothness", 0f);
+            }
+
+            return material;
+        }
+
+        private void ClearRegionGroundVisuals()
+        {
+            if (_regionGroundRoot != null)
+            {
+                _regionGroundRoot.SetActive(false);
+                DestroyRuntimeObject(_regionGroundRoot);
+                _regionGroundRoot = null;
+            }
+
+            for (int i = 0; i < _regionGroundMaterials.Count; i++)
+            {
+                DestroyRuntimeObject(_regionGroundMaterials[i]);
+            }
+            _regionGroundMaterials.Clear();
+
+            for (int i = 0; i < _regionGroundMeshes.Count; i++)
+            {
+                DestroyRuntimeObject(_regionGroundMeshes[i]);
+            }
+            _regionGroundMeshes.Clear();
+        }
+
+        private static void DestroyRuntimeObject(UnityEngine.Object value)
+        {
+            if (value == null)
+            {
+                return;
+            }
+
+            if (Application.isPlaying)
+            {
+                Destroy(value);
+            }
+            else
+            {
+                DestroyImmediate(value);
+            }
         }
 
         /// <summary>

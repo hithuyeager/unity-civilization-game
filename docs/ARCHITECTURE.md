@@ -37,6 +37,15 @@
 - Do not consume an item when its count is zero or its target stat is already full. The HUD shows both consumable counts.
 - Consumable stacks persist through the existing versioned inventory save; older saves without these item IDs load with counts of zero.
 
+## World regions and resources
+
+- Use a fixed, deterministic region layout that is identical every launch: Grassland in the centre, Forest in the outer east, Mountain in the outer north/northwest, and River/Lake in the outer south/southwest, with slightly irregular borders.
+- Render each region with a distinct simple ground colour using generated, non-colliding visual meshes that sit above the base ground plane and remain clear of wall footprints and resource nodes.
+- Spawn resources only inside their matching region: Grassland gets Berries; Forest gets Wood, Berries, and Healing Herb; Mountain gets Coal and Gold; River/Lake gets Water.
+- Each hex has an Inspector-editable density chance to be populated. Populated hexes spawn `1-3` scattered nodes of that region's resources, mixing resource types where the region has more than one, while some hexes remain empty.
+- Use a fixed seed and deterministic coordinates for node placement so positions are identical every launch. Keep nodes clear of hex edges so none sit inside walls, and keep a few Wood and Berry nodes in the inner hexes around the centre within their correct regions.
+- Depleted resource nodes refill to their starting amount after the Inspector-editable refill delay (default `300` seconds, or 5 minutes).
+
 ## Persistence
 
 - Persist the authoritative `GameState` as versioned JSON in `Application.persistentDataPath`; keep its inventory and owned-hex collections in serializable lists for `JsonUtility`.
@@ -49,7 +58,8 @@
 ## Territory and construction
 
 - At most one Home may exist in the game.
-- The first Home may be placed on any valid hex, including an unowned hex. Claim an unowned Home hex at no land-purchase cost, and charge the Home's normal Wood cost unless `freeBuildForTesting` is enabled.
+- A new game starts with zero owned hexes; no starting hex is granted. The fallback dragon site skips the player's current hex so the boss does not spawn on the player.
+- The first Home may be placed on any valid hex, including an unowned hex. Claim an unowned Home hex at no land-purchase cost, and charge the Home's normal Wood cost unless `freeBuildForTesting` is enabled. All other land, cost, gate, and building rules remain unchanged.
 - The `L` land-purchase input does nothing until a Home exists. Afterward, a purchase is valid only for an unowned hex adjacent to an owned hex; reject invalid purchases before charging resources.
 - Do not place walls manually. Home placement and successful land purchases automatically rebuild perimeter walls: clear previous wall instances first, create walls only along exposed edges, and remove shared interior walls between owned hexes.
 - Keep a gate in the outer perimeter. The player and friendly NPCs can pass through it; monsters cannot. Filter player/NPC collisions with the gate and prevent monsters from crossing perimeter colliders.
@@ -62,6 +72,7 @@
 - Press `U` to attempt a clan upgrade. All Wood costs use `PlayerInventory.Spend` and are skipped when `freeBuildForTesting` is enabled.
 - The NPC house limit is equal to the current clan level. Press `N` to place an NPC house on owned land. Houses cost `15` Wood and use the all-or-nothing `Spend` transaction; the cost is skipped with `freeBuildForTesting`.
 - Each house creates exactly one female gatherer and one male NPC. The male is idle. The female gathers Wood from the nearest available node, waits briefly, and repeats.
+- When every Wood node is depleted, gatherers wait and retry until a node refills, then resume gathering from the nearest available Wood node.
 - Gatherers route through the territory gate and between the gate and Home rather than crossing perimeter walls. When gathering outside owned land, they travel from the gate to the node and return from the node through the gate.
 
 ## NPC save data
@@ -73,6 +84,10 @@
 ## Compatibility
 
 Preserve existing gameplay behavior during refactoring except where the rules above explicitly define a change.
+
+- Existing save files are preserved; the save schema version is unchanged and no migration or deletion is required.
+- Region biomes depend only on hex coordinates, and resource nodes are not persisted. On load, deterministic region resources spawn for the current layout while saved owned hexes, Home and NPC houses, inventory, walls/gates, and gate position restore as before.
+- An old save that recorded the original starting hex as owned keeps that hex. Only a new game starts with zero owned hexes. If a saved hex falls in a different region under the new layout, ownership and buildings there remain valid, and the region's resources follow the new table.
 
 ## HUD polish
 

@@ -131,10 +131,11 @@ namespace Civilization.Monsters
             bool foundUnownedTile = false;
             float closestDistanceSquared = float.PositiveInfinity;
             siteHex = default;
+            HexCoord playerHex = gridManager.WorldToHex(playerTransform.position);
 
             foreach (var tileEntry in gridManager.Tiles)
             {
-                if (tileEntry.Value.IsOwned)
+                if (tileEntry.Value.IsOwned || tileEntry.Key.Equals(playerHex))
                 {
                     continue;
                 }

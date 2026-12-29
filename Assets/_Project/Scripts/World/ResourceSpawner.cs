@@ -1,16 +1,127 @@
+using System.Collections.Generic;
 using Civilization.Core;
 using UnityEngine;
 
 namespace Civilization.World
 {
     /// <summary>
-    /// Creates lightweight primitive resource nodes based on the generated hex biomes.
+    /// Creates lightweight primitive resource nodes scattered across the generated hex regions.
     /// </summary>
     public sealed class ResourceSpawner : MonoBehaviour
     {
+        private readonly struct ResourceOption
+        {
+            public ResourceOption(ResourceType type, int weight)
+            {
+                Type = type;
+                Weight = weight;
+            }
+
+            public ResourceType Type { get; }
+            public int Weight { get; }
+        }
+
+        private readonly struct ResourceVisual
+        {
+            public ResourceVisual(PrimitiveType primitiveType, Color color)
+            {
+                PrimitiveType = primitiveType;
+                Color = color;
+            }
+
+            public PrimitiveType PrimitiveType { get; }
+            public Color Color { get; }
+        }
+
+        private struct DeterministicRandom
+        {
+            private ulong _state;
+
+            public DeterministicRandom(ulong seed)
+            {
+                _state = seed;
+            }
+
+            public ulong NextUInt64()
+            {
+                unchecked
+                {
+                    ulong z = _state += 0x9E3779B97F4A7C15UL;
+                    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9UL;
+                    z = (z ^ (z >> 27)) * 0x94D049BB133111EBUL;
+                    return z ^ (z >> 31);
+                }
+            }
+
+            public float NextFloat()
+            {
+                return (NextUInt64() >> 40) * (1f / 16777216f);
+            }
+
+            public int NextInt(int minInclusive, int maxExclusive)
+            {
+                if (maxExclusive <= minInclusive)
+                {
+                    return minInclusive;
+                }
+
+                ulong range = (ulong)(maxExclusive - minInclusive);
+                return minInclusive + (int)(NextUInt64() % range);
+            }
+        }
+
+        private static readonly ResourceOption[] GrasslandOptions =
+        {
+            new ResourceOption(ResourceType.Berries, 1)
+        };
+
+        private static readonly ResourceOption[] ForestOptions =
+        {
+            new ResourceOption(ResourceType.Wood, 50),
+            new ResourceOption(ResourceType.Berries, 30),
+            new ResourceOption(ResourceType.HealingHerb, 20)
+        };
+
+        private static readonly ResourceOption[] MountainOptions =
+        {
+            new ResourceOption(ResourceType.Coal, 50),
+            new ResourceOption(ResourceType.Gold, 50)
+        };
+
+        private static readonly ResourceOption[] RiverLakeOptions =
+        {
+            new ResourceOption(ResourceType.Water, 1)
+        };
+
         [SerializeField] private HexGridManager gridManager;
         [SerializeField, Min(0.1f)] private float nodeSize = 1.5f;
         [SerializeField, Min(1)] private int amountPerNode = 25;
+        [Header("Scattering")]
+        [SerializeField, Range(0f, 1f)] private float nodeDensity = 0.8f;
+        [SerializeField, Range(1, 3)] private int minNodesPerHex = 1;
+        [SerializeField, Range(1, 3)] private int maxNodesPerHex = 3;
+        [SerializeField, Min(0f)] private float nodeSpacing = 3.5f;
+        [SerializeField, Min(0f)] private float refillDelaySeconds = 300f;
+        [SerializeField] private int worldSeed = 30;
+
+        private void OnValidate()
+        {
+            if (minNodesPerHex < 1)
+            {
+                minNodesPerHex = 1;
+            }
+
+            if (maxNodesPerHex < minNodesPerHex)
+            {
+                maxNodesPerHex = minNodesPerHex;
+            }
+
+            if (maxNodesPerHex > 3)
+            {
+                maxNodesPerHex = 3;
+                minNodesPerHex = Mathf.Min(minNodesPerHex, maxNodesPerHex);
+            }
+        }
 
         private void Start()
         {
@@ -20,62 +131,222 @@ namespace Civilization.World
                 return;
             }
 
-            foreach (var tileEntry in gridManager.Tiles)
+            int minNodes = Mathf.Clamp(minNodesPerHex, 1, 3);
+            int maxNodes = Mathf.Clamp(maxNodesPerHex, minNodes, 3);
+            float density = Mathf.Clamp01(nodeDensity);
+            float refillDelay = Mathf.Max(0f, refillDelaySeconds);
+
+            var coords = new List<HexCoord>(gridManager.Tiles.Keys);
+            coords.Sort((a, b) =>
             {
-                SpawnForTile(tileEntry.Key, tileEntry.Value.Biome);
+                int qComparison = a.q.CompareTo(b.q);
+                return qComparison != 0 ? qComparison : a.r.CompareTo(b.r);
+            });
+
+            for (int i = 0; i < coords.Count; i++)
+            {
+                HexCoord coord = coords[i];
+                if (!gridManager.Tiles.TryGetValue(coord, out HexTileData tile))
+                {
+                    continue;
+                }
+
+                SpawnForTile(coord, tile.Biome, minNodes, maxNodes, density, refillDelay);
             }
         }
 
-        private void SpawnForTile(HexCoord coord, BiomeType biome)
+        private void SpawnForTile(
+            HexCoord coord,
+            BiomeType biome,
+            int minNodes,
+            int maxNodes,
+            float density,
+            float refillDelay)
         {
-            Vector3 center = gridManager.HexToWorld(coord);
-            switch (biome)
+            var rng = new DeterministicRandom(MakeHexSeed(worldSeed, coord));
+            int densityThreshold = Mathf.Clamp(Mathf.RoundToInt(density * 10000f), 0, 10000);
+            if (rng.NextInt(0, 10000) >= densityThreshold)
             {
-                case BiomeType.Grassland:
-                    SpawnNode(ResourceType.Berries, PrimitiveType.Sphere, center, new Vector3(-1.25f, 0f, 0f), new Color(0.35f, 0.62f, 0.18f));
-                    SpawnNode(ResourceType.Berries, PrimitiveType.Sphere, center, new Vector3(1.25f, 0f, 0f), new Color(0.72f, 0.16f, 0.24f));
-                    break;
-                case BiomeType.RiverLake:
-                    SpawnNode(ResourceType.Water, PrimitiveType.Cylinder, center, new Vector3(-1.25f, 0f, 0f), Color.blue);
-                    SpawnNode(ResourceType.Water, PrimitiveType.Cylinder, center, new Vector3(1.25f, 0f, 0f), Color.cyan);
-                    break;
-                case BiomeType.Forest:
-                    SpawnNode(ResourceType.Wood, PrimitiveType.Cylinder, center, new Vector3(-1.25f, 0f, 0f), new Color(0.45f, 0.24f, 0.1f));
-                    SpawnNode(ResourceType.Wood, PrimitiveType.Cylinder, center, new Vector3(1.25f, 0f, 0f), new Color(0.2f, 0.45f, 0.15f));
-                    SpawnNode(ResourceType.Berries, PrimitiveType.Sphere, center, new Vector3(0f, 0f, -1.25f), new Color(0.68f, 0.12f, 0.2f));
-                    SpawnNode(ResourceType.HealingHerb, PrimitiveType.Capsule, center, new Vector3(0f, 0f, 1.25f), new Color(0.25f, 0.68f, 0.26f));
-                    break;
-                case BiomeType.Mountain:
-                    SpawnNode(ResourceType.Coal, PrimitiveType.Cube, center, new Vector3(-1.25f, 0f, 0f), new Color(0.2f, 0.2f, 0.2f));
-                    SpawnNode(ResourceType.Gold, PrimitiveType.Cube, center, new Vector3(1.25f, 0f, 0f), Color.yellow);
-                    break;
+                return;
             }
+
+            int nodeCount = rng.NextInt(minNodes, maxNodes + 1);
+            ResourceOption[] options = GetOptions(biome);
+            int totalWeight = 0;
+            for (int i = 0; i < options.Length; i++)
+            {
+                totalWeight += options[i].Weight;
+            }
+
+            var chosenTypes = new ResourceType[nodeCount];
+            var chosen = new List<ResourceType>(nodeCount);
+            for (int i = 0; i < nodeCount; i++)
+            {
+                ResourceType type = PickResource(options, totalWeight, chosen, ref rng);
+                chosenTypes[i] = type;
+                chosen.Add(type);
+            }
+
+            Vector3 center = gridManager.HexToWorld(coord);
+            center.y = HexGridManager.RegionGroundY;
+            float maxOffset = Mathf.Max(
+                0f,
+                gridManager.HexRadius * Mathf.Sqrt(3f) * 0.5f - nodeSize - 2f);
+            float minimumSpacing = Mathf.Max(nodeSize * 1.5f, nodeSpacing);
+            var offsets = new List<Vector2>(nodeCount);
+            for (int i = 0; i < nodeCount; i++)
+            {
+                Vector2 offset = PickOffset(ref rng, offsets, maxOffset, minimumSpacing);
+                offsets.Add(offset);
+                SpawnNode(chosenTypes[i], center, offset, refillDelay);
+            }
+        }
+
+        private static ResourceType PickResource(
+            ResourceOption[] options,
+            int totalWeight,
+            List<ResourceType> alreadyChosen,
+            ref DeterministicRandom rng)
+        {
+            ResourceType fallback = options[0].Type;
+            for (int attempt = 0; attempt < 8; attempt++)
+            {
+                int roll = rng.NextInt(0, totalWeight);
+                ResourceType picked = options[0].Type;
+                for (int i = 0; i < options.Length; i++)
+                {
+                    if (roll < options[i].Weight)
+                    {
+                        picked = options[i].Type;
+                        break;
+                    }
+
+                    roll -= options[i].Weight;
+                }
+
+                if (attempt == 0)
+                {
+                    fallback = picked;
+                }
+
+                if (alreadyChosen.Count >= options.Length || !alreadyChosen.Contains(picked))
+                {
+                    return picked;
+                }
+            }
+
+            return fallback;
+        }
+
+        private static Vector2 PickOffset(
+            ref DeterministicRandom rng,
+            List<Vector2> existingOffsets,
+            float maxOffset,
+            float minimumSpacing)
+        {
+            float minimumSpacingSquared = minimumSpacing * minimumSpacing;
+            Vector2 candidate = Vector2.zero;
+            for (int attempt = 0; attempt < 32; attempt++)
+            {
+                float angle = rng.NextFloat() * Mathf.PI * 2f;
+                float radius = maxOffset * Mathf.Sqrt(rng.NextFloat());
+                candidate = new Vector2(
+                    Mathf.Cos(angle) * radius,
+                    Mathf.Sin(angle) * radius);
+
+                bool clear = true;
+                for (int i = 0; i < existingOffsets.Count; i++)
+                {
+                    if ((existingOffsets[i] - candidate).sqrMagnitude < minimumSpacingSquared)
+                    {
+                        clear = false;
+                        break;
+                    }
+                }
+
+                if (clear)
+                {
+                    return candidate;
+                }
+            }
+
+            return candidate;
         }
 
         private void SpawnNode(
             ResourceType resourceType,
-            PrimitiveType primitiveType,
-            Vector3 center,
-            Vector3 offset,
-            Color color)
+            Vector3 tileCenter,
+            Vector2 offset,
+            float refillDelay)
         {
-            GameObject nodeObject = GameObject.CreatePrimitive(primitiveType);
+            ResourceVisual visual = GetVisual(resourceType);
+            GameObject nodeObject = GameObject.CreatePrimitive(visual.PrimitiveType);
             nodeObject.name = $"{resourceType} Resource Node";
             nodeObject.transform.SetParent(transform, true);
-            nodeObject.transform.position = center + offset + Vector3.up * (nodeSize * 0.5f);
-            nodeObject.transform.localScale = primitiveType == PrimitiveType.Cylinder
+            nodeObject.transform.position = new Vector3(
+                tileCenter.x + offset.x,
+                tileCenter.y + nodeSize * 0.5f,
+                tileCenter.z + offset.y);
+            nodeObject.transform.localScale = visual.PrimitiveType == PrimitiveType.Cylinder
                 ? new Vector3(nodeSize, nodeSize * 0.5f, nodeSize)
-                : primitiveType == PrimitiveType.Sphere
+                : visual.PrimitiveType == PrimitiveType.Sphere
                     ? new Vector3(nodeSize, nodeSize * 0.8f, nodeSize)
-                    : primitiveType == PrimitiveType.Capsule
+                    : visual.PrimitiveType == PrimitiveType.Capsule
                         ? new Vector3(nodeSize * 0.55f, nodeSize, nodeSize * 0.55f)
                         : Vector3.one * nodeSize;
 
             Renderer nodeRenderer = nodeObject.GetComponent<Renderer>();
-            nodeRenderer.material.color = color;
+            nodeRenderer.material.color = visual.Color;
 
             ResourceNode node = nodeObject.AddComponent<ResourceNode>();
-            node.Initialize(ItemIds.ForResource(resourceType), amountPerNode);
+            node.Initialize(ItemIds.ForResource(resourceType), amountPerNode, refillDelay);
+        }
+
+        private static ResourceOption[] GetOptions(BiomeType biome)
+        {
+            return biome switch
+            {
+                BiomeType.Forest => ForestOptions,
+                BiomeType.Mountain => MountainOptions,
+                BiomeType.RiverLake => RiverLakeOptions,
+                _ => GrasslandOptions
+            };
+        }
+
+        private static ResourceVisual GetVisual(ResourceType resourceType)
+        {
+            return resourceType switch
+            {
+                ResourceType.Water => new ResourceVisual(PrimitiveType.Cylinder, new Color(0.1f, 0.45f, 0.9f)),
+                ResourceType.Wood => new ResourceVisual(PrimitiveType.Cylinder, new Color(0.45f, 0.24f, 0.1f)),
+                ResourceType.Coal => new ResourceVisual(PrimitiveType.Cube, new Color(0.2f, 0.2f, 0.2f)),
+                ResourceType.Gold => new ResourceVisual(PrimitiveType.Cube, new Color(1f, 0.84f, 0.1f)),
+                ResourceType.Berries => new ResourceVisual(PrimitiveType.Sphere, new Color(0.72f, 0.16f, 0.24f)),
+                ResourceType.HealingHerb => new ResourceVisual(PrimitiveType.Capsule, new Color(0.25f, 0.68f, 0.26f)),
+                _ => new ResourceVisual(PrimitiveType.Cube, Color.white)
+            };
+        }
+
+        private static ulong MakeHexSeed(int seed, HexCoord coord)
+        {
+            unchecked
+            {
+                ulong hash = (ulong)(uint)seed;
+                hash ^= (ulong)(uint)coord.q * 0xD1B54A32D192ED03UL;
+                hash = Mix(hash);
+                hash ^= (ulong)(uint)coord.r * 0x94D049BB133111EBUL;
+                return Mix(hash);
+            }
+        }
+
+        private static ulong Mix(ulong value)
+        {
+            unchecked
+            {
+                value = (value ^ (value >> 30)) * 0xBF58476D1CE4E5B9UL;
+                value = (value ^ (value >> 27)) * 0x94D049BB133111EBUL;
+                return value ^ (value >> 31);
+            }
         }
     }
 }
