@@ -236,7 +236,7 @@ namespace Civilization.Clan
             }
             else
             {
-                found = TryGetGateHexes(gate, out HexCoord inner, out HexCoord outer)
+                found = _land.TryGetGateHexes(out HexCoord inner, out HexCoord outer)
                     && AddHexRoute(start, startInside ? inner : outer, startInside);
                 if (found)
                 {
@@ -313,36 +313,6 @@ namespace Civilization.Clan
             tMin = Mathf.Max(tMin, t1);
             tMax = Mathf.Min(tMax, t2);
             return tMin <= tMax;
-        }
-
-        // The gate sits on the edge shared by one owned and one unowned hex.
-        private bool TryGetGateHexes(Vector3 gate, out HexCoord inner, out HexCoord outer)
-        {
-            inner = default;
-            outer = default;
-            bool hasInner = false;
-            bool hasOuter = false;
-            foreach (var pair in _grid.Tiles)
-            {
-                Vector3 offset = _grid.HexToWorld(pair.Key) - gate;
-                offset.y = 0f;
-                if (offset.magnitude > _grid.HexRadius * 0.95f)
-                {
-                    continue;
-                }
-
-                if (pair.Value.IsOwned)
-                {
-                    inner = pair.Key;
-                    hasInner = true;
-                }
-                else
-                {
-                    outer = pair.Key;
-                    hasOuter = true;
-                }
-            }
-            return hasInner && hasOuter;
         }
 
         // Breadth-first search through hexes on one side of the wall, adding their centres.

@@ -58,6 +58,18 @@ namespace Civilization.World
             public Vector3 Outward { get; }
         }
 
+        private readonly struct SavedSegmentHealth
+        {
+            public SavedSegmentHealth(float hp, bool wasGate)
+            {
+                Hp = hp;
+                WasGate = wasGate;
+            }
+
+            public float Hp { get; }
+            public bool WasGate { get; }
+        }
+
         private readonly List<Collider> _perimeterColliders = new();
         private readonly Dictionary<WallEdgeKey, PerimeterSegment> _segments = new();
         private readonly List<PerimeterSegment> _segmentList = new();
@@ -325,6 +337,37 @@ namespace Civilization.World
 
             gatePosition = default;
             return false;
+        }
+
+        /// <summary>
+        /// Gets the owned and unowned hexes sharing the territory gate's edge.
+        /// </summary>
+        public bool TryGetGateHexes(out HexCoord inner, out HexCoord outer)
+        {
+            inner = default;
+            outer = default;
+            if (!_hasGate || gridManager == null)
+            {
+                return false;
+            }
+
+            IReadOnlyList<HexCoord> neighborDirections = gridManager.NeighborDirections;
+            if (_gateKey.EdgeIndex < 0 || _gateKey.EdgeIndex >= neighborDirections.Count)
+            {
+                return false;
+            }
+
+            HexCoord direction = neighborDirections[_gateKey.EdgeIndex];
+            inner = _gateKey.Hex;
+            outer = new HexCoord(inner.q + direction.q, inner.r + direction.r);
+            if (!IsHexOwned(inner) || IsHexOwned(outer))
+            {
+                inner = default;
+                outer = default;
+                return false;
+            }
+
+            return true;
         }
 
         /// <summary>
@@ -707,11 +750,16 @@ namespace Civilization.World
 
         private void RebuildPerimeterWalls()
         {
+            bool savedHasGate = _gameState != null && _gameState.HasGate;
+            WallEdgeKey savedGateKey = savedHasGate
+                ? new WallEdgeKey(_gameState.GateHex, _gameState.GateEdgeIndex)
+                : default;
             ClearPerimeterWalls();
 
+            HashSet<HexCoord> outsideHexes = FindOutsideHexes();
             var exposed = new List<ExposedEdge>();
-            var exposedKeys = new HashSet<WallEdgeKey>();
-            bool gateBuilt = false;
+            var gateCandidates = new HashSet<WallEdgeKey>();
+            var inGridGateCandidates = new HashSet<WallEdgeKey>();
             foreach (KeyValuePair<HexCoord, HexTileData> entry in gridManager.Tiles)
             {
                 if (!entry.Value.IsOwned)
@@ -730,45 +778,56 @@ namespace Civilization.World
                         continue;
                     }
 
+                    bool hasInGridOuterNeighbor = gridManager.Tiles.ContainsKey(neighbor);
+                    bool facesOutside = !hasInGridOuterNeighbor || outsideHexes.Contains(neighbor);
                     GetEdgeGeometry(coord, edgeIndex, out Vector3 start, out Vector3 end, out Vector3 midpoint, out Vector3 outward);
                     var key = new WallEdgeKey(coord, edgeIndex);
                     exposed.Add(new ExposedEdge(key, start, end, midpoint, outward));
-                    exposedKeys.Add(key);
-                    if (!gateBuilt)
+                    if (facesOutside)
                     {
-                        gateBuilt = true;
+                        gateCandidates.Add(key);
+                        if (hasInGridOuterNeighbor)
+                        {
+                            inGridGateCandidates.Add(key);
+                        }
                     }
                 }
             }
 
+            HashSet<WallEdgeKey> allowedGateKeys = inGridGateCandidates.Count > 0
+                ? inGridGateCandidates
+                : gateCandidates;
             bool hasGate = false;
             WallEdgeKey gateKey = default;
-            if (_gameState != null && _gameState.HasGate)
+            if (savedHasGate && allowedGateKeys.Contains(savedGateKey))
             {
-                var savedGateKey = new WallEdgeKey(_gameState.GateHex, _gameState.GateEdgeIndex);
-                if (exposedKeys.Contains(savedGateKey))
-                {
-                    gateKey = savedGateKey;
-                    hasGate = true;
-                }
+                gateKey = savedGateKey;
+                hasGate = true;
             }
 
-            if (!hasGate && _hasGate && exposedKeys.Contains(_gateKey))
+            if (!hasGate && _hasGate && allowedGateKeys.Contains(_gateKey))
             {
                 gateKey = _gateKey;
                 hasGate = true;
             }
 
-            if (!hasGate && exposed.Count > 0)
+            if (!hasGate)
             {
-                gateKey = exposed[0].Key;
-                hasGate = true;
+                for (int i = 0; i < exposed.Count; i++)
+                {
+                    if (allowedGateKeys.Contains(exposed[i].Key))
+                    {
+                        gateKey = exposed[i].Key;
+                        hasGate = true;
+                        break;
+                    }
+                }
             }
 
             _hasGate = hasGate;
             _gateKey = gateKey;
 
-            Dictionary<WallEdgeKey, float> savedHp = ReadSavedWallHp();
+            Dictionary<WallEdgeKey, SavedSegmentHealth> savedHealth = ReadSavedWallHealth(savedHasGate, savedGateKey);
             for (int i = 0; i < exposed.Count; i++)
             {
                 ExposedEdge edge = exposed[i];
@@ -783,8 +842,8 @@ namespace Civilization.World
                     Outward = edge.Outward
                 };
                 float maxHp = GetMaxHp(segment);
-                segment.Hp = savedHp.TryGetValue(edge.Key, out float hp)
-                    ? Mathf.Clamp(hp, 0f, maxHp)
+                segment.Hp = savedHealth.TryGetValue(edge.Key, out SavedSegmentHealth saved)
+                    ? GetRestoredHp(saved, isGate, maxHp)
                     : maxHp;
 
                 _segments.Add(edge.Key, segment);
@@ -960,12 +1019,79 @@ namespace Civilization.World
             }
         }
 
-        private Dictionary<WallEdgeKey, float> ReadSavedWallHp()
+        private HashSet<HexCoord> FindOutsideHexes()
         {
-            var savedHp = new Dictionary<WallEdgeKey, float>();
+            var outside = new HashSet<HexCoord>();
+            var queue = new Queue<HexCoord>();
+            IReadOnlyList<HexCoord> neighborDirections = gridManager.NeighborDirections;
+            foreach (KeyValuePair<HexCoord, HexTileData> entry in gridManager.Tiles)
+            {
+                if (entry.Value.IsOwned)
+                {
+                    continue;
+                }
+
+                for (int i = 0; i < neighborDirections.Count; i++)
+                {
+                    HexCoord direction = neighborDirections[i];
+                    var neighbor = new HexCoord(entry.Key.q + direction.q, entry.Key.r + direction.r);
+                    if (!gridManager.Tiles.ContainsKey(neighbor))
+                    {
+                        if (outside.Add(entry.Key))
+                        {
+                            queue.Enqueue(entry.Key);
+                        }
+                        break;
+                    }
+                }
+            }
+
+            while (queue.Count > 0)
+            {
+                HexCoord current = queue.Dequeue();
+                for (int i = 0; i < neighborDirections.Count; i++)
+                {
+                    HexCoord direction = neighborDirections[i];
+                    var neighbor = new HexCoord(current.q + direction.q, current.r + direction.r);
+                    if (!gridManager.Tiles.TryGetValue(neighbor, out HexTileData tile)
+                        || tile.IsOwned
+                        || !outside.Add(neighbor))
+                    {
+                        continue;
+                    }
+
+                    queue.Enqueue(neighbor);
+                }
+            }
+
+            return outside;
+        }
+
+        private float GetRestoredHp(SavedSegmentHealth saved, bool isGate, float maxHp)
+        {
+            float hp = Mathf.Max(0f, saved.Hp);
+            if (hp <= 0f)
+            {
+                return 0f;
+            }
+
+            if (saved.WasGate != isGate)
+            {
+                float oldMaxHp = saved.WasGate ? gateMaxHp : wallMaxHp;
+                return Mathf.Clamp01(hp / oldMaxHp) * maxHp;
+            }
+
+            return Mathf.Clamp(hp, 0f, maxHp);
+        }
+
+        private Dictionary<WallEdgeKey, SavedSegmentHealth> ReadSavedWallHealth(
+            bool savedHasGate,
+            WallEdgeKey savedGateKey)
+        {
+            var savedHealth = new Dictionary<WallEdgeKey, SavedSegmentHealth>();
             if (_gameState == null || _gameState.WallDamage == null)
             {
-                return savedHp;
+                return savedHealth;
             }
 
             foreach (WallDamageEntry entry in _gameState.WallDamage)
@@ -976,13 +1102,14 @@ namespace Civilization.World
                 }
 
                 var key = new WallEdgeKey(entry.Hex, entry.EdgeIndex);
-                if (!savedHp.ContainsKey(key))
+                if (!savedHealth.ContainsKey(key))
                 {
-                    savedHp.Add(key, Mathf.Max(0f, entry.Hp));
+                    bool wasGate = savedHasGate && key.Equals(savedGateKey);
+                    savedHealth.Add(key, new SavedSegmentHealth(Mathf.Max(0f, entry.Hp), wasGate));
                 }
             }
 
-            return savedHp;
+            return savedHealth;
         }
 
         private void WriteWallStateToGameState()
