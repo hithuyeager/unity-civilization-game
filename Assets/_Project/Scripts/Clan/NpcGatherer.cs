@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using Civilization.Building;
 using Civilization.Core;
 using Civilization.Player;
@@ -7,7 +8,7 @@ using UnityEngine;
 namespace Civilization.Clan
 {
     /// <summary>
-    /// Moves a female gatherer between Wood nodes, the territory gate, and the Home.
+    /// Gathers Wood and delivers it Home. Routes hex by hex so walls are only crossed at the gate.
     /// </summary>
     public sealed class NpcGatherer : MonoBehaviour
     {
@@ -16,19 +17,20 @@ namespace Civilization.Clan
         [SerializeField, Min(0.1f)] private float arrivalDistance = 0.25f;
         [SerializeField, Min(1)] private int woodPerGather = 2;
 
-        private LandPurchaseManager _landPurchaseManager;
+        private readonly List<Vector3> _path = new List<Vector3>();
+        private LandPurchaseManager _land;
+        private HexGridManager _grid;
         private BuildManager _buildManager;
         private PlayerInventory _inventory;
         private Vector3 _housePosition;
         private ResourceNode _targetNode;
-        private Vector3 _waypoint;
-        private GatherPhase _phase = GatherPhase.MovingToNode;
-        private float _gatherRemaining;
-        private float _retryRemaining;
+        private Phase _phase = Phase.Waiting;
+        private float _timer;
+        private Vector3 _knownGate;
+        private int _knownOwnedCount;
 
-        /// <summary>
-        /// Initializes this gatherer's route dependencies and Home position.
-        /// </summary>
+        private enum Phase { Waiting, ToNode, Gathering, ToHome }
+
         public void Initialize(
             Vector3 housePosition,
             LandPurchaseManager landPurchaseManager,
@@ -36,33 +38,44 @@ namespace Civilization.Clan
             PlayerInventory inventory)
         {
             _housePosition = housePosition;
-            _landPurchaseManager = landPurchaseManager;
+            _land = landPurchaseManager;
             _buildManager = buildManager;
             _inventory = inventory;
-            BeginNodeRoute();
+            _grid = FindAnyObjectByType<HexGridManager>();
+            _timer = 0f; // Plan on the first Update, after walls have been rebuilt.
         }
+
+        private Vector3 HomePosition =>
+            _buildManager != null && _buildManager.Home != null
+                ? _buildManager.Home.transform.position
+                : _housePosition;
 
         private void Update()
         {
-            if (_inventory == null)
+            if (_inventory == null || _grid == null || _land == null)
             {
                 return;
             }
 
-            if (_phase == GatherPhase.WaitingForNode)
+            if (TerritoryChanged() && (_phase == Phase.ToNode || _phase == Phase.ToHome))
             {
-                _retryRemaining -= Time.deltaTime;
-                if (_retryRemaining <= 0f)
+                Replan();
+            }
+
+            if (_phase == Phase.Waiting)
+            {
+                _timer -= Time.deltaTime;
+                if (_timer <= 0f)
                 {
-                    BeginNodeRoute();
+                    StartTrip();
                 }
                 return;
             }
 
-            if (_phase == GatherPhase.Gathering)
+            if (_phase == Phase.Gathering)
             {
-                _gatherRemaining -= Time.deltaTime;
-                if (_gatherRemaining <= 0f)
+                _timer -= Time.deltaTime;
+                if (_timer <= 0f)
                 {
                     if (_targetNode != null)
                     {
@@ -72,137 +85,216 @@ namespace Civilization.Clan
                             _inventory.TryAdd(ItemIds.Wood, gathered);
                         }
                     }
-
-                    BeginReturnRoute();
+                    _phase = Phase.ToHome;
+                    Replan();
                 }
                 return;
             }
 
-            Vector3 flatPosition = new Vector3(transform.position.x, 0f, transform.position.z);
-            Vector3 flatWaypoint = new Vector3(_waypoint.x, 0f, _waypoint.z);
-            if (Vector3.Distance(flatPosition, flatWaypoint) <= arrivalDistance)
+            if (_path.Count == 0)
             {
-                transform.position = new Vector3(_waypoint.x, transform.position.y, _waypoint.z);
-                AdvanceRoute();
+                // No route yet. Try again instead of walking through a wall.
+                _timer -= Time.deltaTime;
+                if (_timer <= 0f)
+                {
+                    Replan();
+                }
                 return;
             }
 
-            Vector3 direction = (flatWaypoint - flatPosition).normalized;
-            transform.position += direction * (moveSpeed * Time.deltaTime);
-        }
-
-        private void BeginNodeRoute()
-        {
-            _targetNode = FindNearestWoodNode();
-            if (_targetNode == null)
+            Vector3 target = new Vector3(_path[0].x, transform.position.y, _path[0].z);
+            transform.position = Vector3.MoveTowards(transform.position, target, moveSpeed * Time.deltaTime);
+            if (Vector3.Distance(transform.position, target) > arrivalDistance)
             {
-                _phase = GatherPhase.WaitingForNode;
-                _retryRemaining = 2f;
                 return;
             }
 
-            bool nodeInsideOwnedLand = _landPurchaseManager != null &&
-                                       _landPurchaseManager.TryGetHexAt(_targetNode.transform.position, out HexCoord nodeHex) &&
-                                       _landPurchaseManager.IsHexOwned(nodeHex);
-
-            if (!nodeInsideOwnedLand &&
-                _landPurchaseManager != null &&
-                _landPurchaseManager.TryGetGatePosition(out Vector3 gatePosition))
+            _path.RemoveAt(0);
+            if (_path.Count > 0)
             {
-                _waypoint = gatePosition;
-                _phase = GatherPhase.MovingToNodeViaGate;
+                return;
+            }
+
+            if (_phase == Phase.ToNode)
+            {
+                _phase = Phase.Gathering;
+                _timer = gatherSeconds;
             }
             else
             {
-                _waypoint = _targetNode.transform.position;
-                _phase = GatherPhase.MovingToNode;
+                StartTrip();
             }
         }
 
-        private void AdvanceRoute()
+        private void StartTrip()
         {
-            if (_phase == GatherPhase.MovingToNodeViaGate)
+            Vector3 origin = transform.position;
+            var nodes = new List<ResourceNode>();
+            foreach (ResourceNode node in FindObjectsByType<ResourceNode>(FindObjectsInactive.Exclude))
             {
-                _waypoint = _targetNode.transform.position;
-                _phase = GatherPhase.MovingToNode;
-            }
-            else if (_phase == GatherPhase.MovingToNode)
-            {
-                _phase = GatherPhase.Gathering;
-                _gatherRemaining = gatherSeconds;
-            }
-            else if (_phase == GatherPhase.ReturningViaGate)
-            {
-                if (_buildManager != null && _buildManager.Home != null)
+                if (node.ItemId == ItemIds.Wood && node.RemainingAmount > 0)
                 {
-                    _waypoint = _buildManager.Home.transform.position;
-                    _phase = GatherPhase.MovingToHome;
-                }
-                else
-                {
-                    _waypoint = _housePosition;
-                    _phase = GatherPhase.MovingToHome;
+                    nodes.Add(node);
                 }
             }
-            else if (_phase == GatherPhase.MovingToHome)
-            {
-                BeginNodeRoute();
-            }
-        }
+            nodes.Sort((a, b) => (a.transform.position - origin).sqrMagnitude
+                .CompareTo((b.transform.position - origin).sqrMagnitude));
 
-        private void BeginReturnRoute()
-        {
-            if (_landPurchaseManager != null &&
-                _landPurchaseManager.TryGetGatePosition(out Vector3 gatePosition))
-            {
-                _waypoint = gatePosition;
-                _phase = GatherPhase.ReturningViaGate;
-            }
-            else if (_buildManager != null && _buildManager.Home != null)
-            {
-                _waypoint = _buildManager.Home.transform.position;
-                _phase = GatherPhase.MovingToHome;
-            }
-            else
-            {
-                _waypoint = _housePosition;
-                _phase = GatherPhase.MovingToHome;
-            }
-        }
-
-        private ResourceNode FindNearestWoodNode()
-        {
-            ResourceNode nearest = null;
-            float nearestDistanceSquared = float.PositiveInfinity;
-            ResourceNode[] nodes = FindObjectsByType<ResourceNode>(FindObjectsInactive.Exclude);
             foreach (ResourceNode node in nodes)
             {
-                if (node == null ||
-                    node.ItemId != ItemIds.Wood ||
-                    node.RemainingAmount <= 0)
+                if (TryPlan(node.transform.position))
+                {
+                    _targetNode = node;
+                    _phase = Phase.ToNode;
+                    return;
+                }
+            }
+
+            _phase = Phase.Waiting;
+            _timer = 2f;
+        }
+
+        private void Replan()
+        {
+            if (_phase == Phase.ToNode)
+            {
+                if (_targetNode == null || !TryPlan(_targetNode.transform.position))
+                {
+                    StartTrip();
+                }
+            }
+            else if (!TryPlan(HomePosition))
+            {
+                _timer = 2f;
+            }
+        }
+
+        private bool TerritoryChanged()
+        {
+            _land.TryGetGatePosition(out Vector3 gate);
+            int owned = 0;
+            foreach (var tile in _grid.Tiles.Values)
+            {
+                if (tile.IsOwned)
+                {
+                    owned++;
+                }
+            }
+
+            bool changed = gate != _knownGate || owned != _knownOwnedCount;
+            _knownGate = gate;
+            _knownOwnedCount = owned;
+            return changed;
+        }
+
+        private bool TryPlan(Vector3 goal)
+        {
+            _path.Clear();
+            if (!_land.TryGetGatePosition(out Vector3 gate))
+            {
+                _path.Add(goal); // No walls yet.
+                return true;
+            }
+
+            HexCoord start = _grid.WorldToHex(transform.position);
+            HexCoord end = _grid.WorldToHex(goal);
+            bool startInside = _land.IsHexOwned(start);
+            bool endInside = _land.IsHexOwned(end);
+
+            bool found;
+            if (startInside == endInside)
+            {
+                found = AddHexRoute(start, end, startInside);
+            }
+            else
+            {
+                found = TryGetGateHexes(gate, out HexCoord inner, out HexCoord outer)
+                    && AddHexRoute(start, startInside ? inner : outer, startInside);
+                if (found)
+                {
+                    _path.Add(gate);
+                    found = AddHexRoute(endInside ? inner : outer, end, endInside);
+                }
+            }
+
+            if (found)
+            {
+                _path.Add(goal);
+            }
+            else
+            {
+                _path.Clear();
+            }
+            return found;
+        }
+
+        // The gate sits on the edge shared by one owned and one unowned hex.
+        private bool TryGetGateHexes(Vector3 gate, out HexCoord inner, out HexCoord outer)
+        {
+            inner = default;
+            outer = default;
+            bool hasInner = false;
+            bool hasOuter = false;
+            foreach (var pair in _grid.Tiles)
+            {
+                Vector3 offset = _grid.HexToWorld(pair.Key) - gate;
+                offset.y = 0f;
+                if (offset.magnitude > _grid.HexRadius * 0.95f)
                 {
                     continue;
                 }
 
-                float distanceSquared = (node.transform.position - transform.position).sqrMagnitude;
-                if (distanceSquared < nearestDistanceSquared)
+                if (pair.Value.IsOwned)
                 {
-                    nearestDistanceSquared = distanceSquared;
-                    nearest = node;
+                    inner = pair.Key;
+                    hasInner = true;
+                }
+                else
+                {
+                    outer = pair.Key;
+                    hasOuter = true;
+                }
+            }
+            return hasInner && hasOuter;
+        }
+
+        // Breadth-first search through hexes on one side of the wall, adding their centres.
+        private bool AddHexRoute(HexCoord from, HexCoord to, bool inside)
+        {
+            var cameFrom = new Dictionary<HexCoord, HexCoord> { { from, from } };
+            var queue = new Queue<HexCoord>();
+            queue.Enqueue(from);
+
+            while (queue.Count > 0 && !cameFrom.ContainsKey(to))
+            {
+                HexCoord current = queue.Dequeue();
+                foreach (HexCoord step in _grid.NeighborDirections)
+                {
+                    var next = new HexCoord(current.q + step.q, current.r + step.r);
+                    if (cameFrom.ContainsKey(next) || !_grid.Tiles.ContainsKey(next)
+                        || _land.IsHexOwned(next) != inside)
+                    {
+                        continue;
+                    }
+                    cameFrom.Add(next, current);
+                    queue.Enqueue(next);
                 }
             }
 
-            return nearest;
-        }
+            if (!cameFrom.ContainsKey(to))
+            {
+                return false;
+            }
 
-        private enum GatherPhase
-        {
-            WaitingForNode,
-            MovingToNodeViaGate,
-            MovingToNode,
-            Gathering,
-            ReturningViaGate,
-            MovingToHome
+            int insertAt = _path.Count;
+            for (HexCoord hex = to; ; hex = cameFrom[hex])
+            {
+                _path.Insert(insertAt, _grid.HexToWorld(hex));
+                if (hex.Equals(from))
+                {
+                    return true;
+                }
+            }
         }
     }
 }

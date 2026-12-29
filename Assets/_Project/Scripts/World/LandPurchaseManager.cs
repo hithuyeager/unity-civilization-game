@@ -523,6 +523,7 @@ namespace Civilization.World
 
             GameObject gate = BuildManager.CreateWallSegment(midpoint - halfGate, midpoint + halfGate);
             gate.name = "Territory Gate";
+            gate.GetComponent<Renderer>().material.color = new Color(0.55f, 0.3f, 0.1f);
             gate.transform.SetParent(transform, true);
             _gateCollider = gate.GetComponent<Collider>();
             if (_gateCollider != null)

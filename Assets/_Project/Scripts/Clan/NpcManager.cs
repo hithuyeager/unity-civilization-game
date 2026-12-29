@@ -57,6 +57,21 @@ namespace Civilization.Clan
         /// </summary>
         public void SpawnNpcsForHouse(Vector3 housePosition, ulong ownerId)
         {
+            // This manager is on WorldManager, so look up the player's components here.
+            if (_buildManager == null)
+            {
+                _buildManager = FindAnyObjectByType<BuildManager>();
+            }
+
+            if (_playerInventory == null)
+            {
+                PlayerGatherer playerGatherer = FindAnyObjectByType<PlayerGatherer>();
+                if (playerGatherer != null)
+                {
+                    _playerInventory = playerGatherer.Inventory;
+                }
+            }
+
             NpcsUnlocked = true;
             SpawnNpc(
                 housePosition + new Vector3(-2.25f, NpcCenterOffsetFromHouse, 0f),
