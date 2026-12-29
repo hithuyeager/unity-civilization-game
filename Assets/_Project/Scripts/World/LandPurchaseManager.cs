@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using Civilization.Clan;
 using Civilization.Building;
 using Civilization.Core;
 using Civilization.Player;
@@ -22,6 +23,8 @@ namespace Civilization.World
             new HexCoord(1, -1)
         };
 
+        private const float GateWidth = 3f;
+
         [SerializeField] private HexGridManager gridManager;
         [SerializeField] private Transform playerTransform;
         [SerializeField] private PlayerGatherer playerGatherer;
@@ -29,7 +32,11 @@ namespace Civilization.World
         [SerializeField, Min(0)] private int woodCost = 10;
         [SerializeField] private bool freeBuyForTesting = true;
 
-        private readonly Dictionary<string, GameObject> _wallSegmentsByEdge = new();
+        private readonly List<Collider> _perimeterColliders = new();
+        private Collider[] _playerColliders;
+        private Collider _gateCollider;
+        private NpcManager _npcManager;
+        private bool _hasHome;
 
         private void OnValidate()
         {
@@ -56,6 +63,18 @@ namespace Civilization.World
                 playerTransform = playerGatherer.transform;
             }
 
+            _hasHome = FindAnyObjectByType<HomeBuilding>(FindObjectsInactive.Include) != null;
+            if (playerTransform != null)
+            {
+                _playerColliders = playerTransform.GetComponentsInChildren<Collider>(true);
+            }
+
+            _npcManager = GetComponent<NpcManager>();
+            if (_npcManager != null)
+            {
+                _npcManager.NpcSpawned += ApplyNpcGateCollision;
+            }
+
             if (gridManager == null)
             {
                 Debug.LogError("LandPurchaseManager requires a HexGridManager reference.", this);
@@ -72,10 +91,18 @@ namespace Civilization.World
             }
         }
 
+        private void OnDestroy()
+        {
+            if (_npcManager != null)
+            {
+                _npcManager.NpcSpawned -= ApplyNpcGateCollision;
+            }
+        }
+
         private void Update()
         {
             Keyboard keyboard = Keyboard.current;
-            if (keyboard == null || !keyboard.lKey.wasPressedThisFrame)
+            if (!_hasHome || keyboard == null || !keyboard.lKey.wasPressedThisFrame)
             {
                 return;
             }
@@ -101,6 +128,11 @@ namespace Civilization.World
                 return false;
             }
 
+            if (!_hasHome)
+            {
+                return false;
+            }
+
             if (!gridManager.Tiles.TryGetValue(coord, out HexTileData tile))
             {
                 Debug.LogWarning($"Cannot purchase hex {coord}: it does not exist.", this);
@@ -110,6 +142,12 @@ namespace Civilization.World
             if (tile.IsOwned)
             {
                 Debug.LogWarning($"Cannot purchase hex {coord}: it is already owned.", this);
+                return false;
+            }
+
+            if (!IsAdjacentToOwnedHex(coord))
+            {
+                Debug.LogWarning($"Cannot purchase hex {coord}: it must be adjacent to owned land.", this);
                 return false;
             }
 
@@ -160,23 +198,58 @@ namespace Civilization.World
         }
 
         /// <summary>
-        /// Finds the hex at a world position and reports whether it is owned.
+        /// Finds a valid hex at a world position.
         /// </summary>
-        public bool TryGetOwnedHexAt(Vector3 worldPosition, out HexCoord coord)
+        public bool TryGetHexAt(Vector3 worldPosition, out HexCoord coord)
         {
             if (gridManager == null)
             {
-                Debug.LogError("Cannot check land ownership without a HexGridManager reference.", this);
+                Debug.LogError("Cannot find a hex without a HexGridManager reference.", this);
                 coord = default;
                 return false;
             }
 
             coord = gridManager.WorldToHex(worldPosition);
-            return IsHexOwned(coord);
+            return gridManager.Tiles.ContainsKey(coord);
         }
 
         /// <summary>
-        /// Builds exposed-edge walls for an already-owned hex.
+        /// Claims a valid hex for the first Home without charging land-purchase costs.
+        /// </summary>
+        public bool TryClaimHexForHome(HexCoord coord, ulong ownerId)
+        {
+            if (gridManager == null)
+            {
+                Debug.LogError("Cannot claim a Home hex without a HexGridManager reference.", this);
+                return false;
+            }
+
+            if (!gridManager.Tiles.TryGetValue(coord, out HexTileData tile))
+            {
+                return false;
+            }
+
+            if (!tile.IsOwned)
+            {
+                tile.IsOwned = true;
+                tile.OwnerId = ownerId;
+            }
+
+            _hasHome = true;
+            RebuildPerimeterWalls();
+            return true;
+        }
+
+        /// <summary>
+        /// Finds the hex at a world position and reports whether it is owned.
+        /// </summary>
+        public bool TryGetOwnedHexAt(Vector3 worldPosition, out HexCoord coord)
+        {
+            return TryGetHexAt(worldPosition, out coord) && IsHexOwned(coord);
+        }
+
+        /// <summary>
+        /// Rebuilds exposed-edge walls for the owned territory.
         /// </summary>
         public bool TryBuildWallsForOwnedHex(HexCoord coord)
         {
@@ -185,8 +258,34 @@ namespace Civilization.World
                 return false;
             }
 
-            BuildWallSegmentsForHex(coord);
+            RebuildPerimeterWalls();
             return true;
+        }
+
+        internal bool IsMonsterBlockedByPerimeter(Vector3 start, Vector3 end)
+        {
+            Vector3 displacement = end - start;
+            float distance = displacement.magnitude;
+            if (distance <= 0f)
+            {
+                return false;
+            }
+
+            Ray movement = new Ray(start, displacement / distance);
+            foreach (Collider perimeterCollider in _perimeterColliders)
+            {
+                if (perimeterCollider == null)
+                {
+                    continue;
+                }
+
+                if (perimeterCollider.Raycast(movement, out _, distance))
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         private bool IsHexOwned(HexCoord coord)
@@ -196,74 +295,160 @@ namespace Civilization.World
                    tile.IsOwned;
         }
 
-        private void BuildWallSegmentsForHex(HexCoord coord)
+        private bool IsAdjacentToOwnedHex(HexCoord coord)
         {
-            Vector3 center = gridManager.HexToWorld(coord);
-            float radius = gridManager.HexRadius;
-
-            for (int edgeIndex = 0; edgeIndex < HexNeighborDirections.Length; edgeIndex++)
+            for (int i = 0; i < HexNeighborDirections.Length; i++)
             {
-                HexCoord neighborDirection = HexNeighborDirections[edgeIndex];
-                HexCoord neighborCoord = new HexCoord(
-                    coord.q + neighborDirection.q,
-                    coord.r + neighborDirection.r);
-                string edgeKey = GetEdgeKey(coord, neighborCoord);
-                bool neighborIsOwned =
-                    gridManager.Tiles.TryGetValue(neighborCoord, out HexTileData neighborTile) &&
-                    neighborTile.IsOwned;
-
-                if (neighborIsOwned)
+                HexCoord direction = HexNeighborDirections[i];
+                HexCoord neighbor = new HexCoord(coord.q + direction.q, coord.r + direction.r);
+                if (IsHexOwned(neighbor))
                 {
-                    if (_wallSegmentsByEdge.TryGetValue(edgeKey, out GameObject sharedWall))
-                    {
-                        if (sharedWall != null)
-                        {
-                            Destroy(sharedWall);
-                        }
+                    return true;
+                }
+            }
 
-                        _wallSegmentsByEdge.Remove(edgeKey);
-                    }
+            return false;
+        }
 
+        private void RebuildPerimeterWalls()
+        {
+            for (int i = transform.childCount - 1; i >= 0; i--)
+            {
+                Transform child = transform.GetChild(i);
+                if (child.name == "Territory Wall" || child.name == "Territory Gate")
+                {
+                    child.gameObject.SetActive(false);
+                    Destroy(child.gameObject);
+                }
+            }
+
+            _perimeterColliders.Clear();
+            _gateCollider = null;
+
+            bool gateBuilt = false;
+            foreach (KeyValuePair<HexCoord, HexTileData> entry in gridManager.Tiles)
+            {
+                if (!entry.Value.IsOwned)
+                {
                     continue;
                 }
 
-                if (_wallSegmentsByEdge.TryGetValue(edgeKey, out GameObject existingWall))
+                HexCoord coord = entry.Key;
+                Vector3 center = gridManager.HexToWorld(coord);
+                float radius = gridManager.HexRadius;
+
+                for (int edgeIndex = 0; edgeIndex < HexNeighborDirections.Length; edgeIndex++)
                 {
-                    if (existingWall != null)
+                    HexCoord direction = HexNeighborDirections[edgeIndex];
+                    HexCoord neighbor = new HexCoord(coord.q + direction.q, coord.r + direction.r);
+                    if (IsHexOwned(neighbor))
                     {
                         continue;
                     }
 
-                    _wallSegmentsByEdge.Remove(edgeKey);
+                    float startAngle = edgeIndex * 60f * Mathf.Deg2Rad;
+                    float endAngle = (edgeIndex + 1) * 60f * Mathf.Deg2Rad;
+                    Vector3 start = center + new Vector3(
+                        Mathf.Cos(startAngle) * radius,
+                        0f,
+                        Mathf.Sin(startAngle) * radius);
+                    Vector3 end = center + new Vector3(
+                        Mathf.Cos(endAngle) * radius,
+                        0f,
+                        Mathf.Sin(endAngle) * radius);
+
+                    if (!gateBuilt)
+                    {
+                        BuildGateSegment(start, end);
+                        gateBuilt = true;
+                    }
+                    else
+                    {
+                        CreatePerimeterSegment(start, end);
+                    }
                 }
-
-                float startAngle = edgeIndex * 60f * Mathf.Deg2Rad;
-                float endAngle = (edgeIndex + 1) * 60f * Mathf.Deg2Rad;
-                Vector3 start = center + new Vector3(
-                    Mathf.Cos(startAngle) * radius,
-                    0f,
-                    Mathf.Sin(startAngle) * radius);
-                Vector3 end = center + new Vector3(
-                    Mathf.Cos(endAngle) * radius,
-                    0f,
-                    Mathf.Sin(endAngle) * radius);
-
-                GameObject wall = BuildManager.CreateWallSegment(start, end);
-                wall.transform.SetParent(transform, true);
-                _wallSegmentsByEdge.Add(edgeKey, wall);
             }
         }
 
-        private static string GetEdgeKey(HexCoord first, HexCoord second)
+        private void BuildGateSegment(Vector3 start, Vector3 end)
         {
-            if (first.q > second.q || (first.q == second.q && first.r > second.r))
+            Vector3 direction = (end - start).normalized;
+            float width = Mathf.Min(GateWidth, Vector3.Distance(start, end) * 0.5f);
+            Vector3 halfGate = direction * (width * 0.5f);
+            Vector3 midpoint = (start + end) * 0.5f;
+            CreatePerimeterSegment(start, midpoint - halfGate);
+            CreatePerimeterSegment(midpoint + halfGate, end);
+
+            GameObject gate = BuildManager.CreateWallSegment(midpoint - halfGate, midpoint + halfGate);
+            gate.name = "Territory Gate";
+            gate.transform.SetParent(transform, true);
+            _gateCollider = gate.GetComponent<Collider>();
+            if (_gateCollider != null)
             {
-                HexCoord temp = first;
-                first = second;
-                second = temp;
+                _perimeterColliders.Add(_gateCollider);
+                ApplyGateCollisionFilters();
+            }
+        }
+
+        private void CreatePerimeterSegment(Vector3 start, Vector3 end)
+        {
+            GameObject wall = BuildManager.CreateWallSegment(start, end);
+            wall.transform.SetParent(transform, true);
+            Collider wallCollider = wall.GetComponent<Collider>();
+            if (wallCollider != null)
+            {
+                _perimeterColliders.Add(wallCollider);
+            }
+        }
+
+        private void ApplyGateCollisionFilters()
+        {
+            if (_gateCollider == null || _playerColliders == null)
+            {
+                return;
             }
 
-            return $"{first.q},{first.r}:{second.q},{second.r}";
+            foreach (Collider playerCollider in _playerColliders)
+            {
+                if (playerCollider != null)
+                {
+                    Physics.IgnoreCollision(_gateCollider, playerCollider);
+                }
+            }
+
+            if (_npcManager != null)
+            {
+                foreach (GameObject npcObject in _npcManager.NpcObjects)
+                {
+                    ApplyNpcGateCollision(npcObject);
+                }
+            }
+        }
+
+        private void ApplyNpcGateCollision(GameObject npcObject)
+        {
+            if (_gateCollider == null || npcObject == null)
+            {
+                return;
+            }
+
+            ApplyGateCollisionFilters(npcObject.GetComponentsInChildren<Collider>(true));
+        }
+
+        private void ApplyGateCollisionFilters(Collider[] friendlyColliders)
+        {
+            if (_gateCollider == null)
+            {
+                return;
+            }
+
+            foreach (Collider friendlyCollider in friendlyColliders)
+            {
+                if (friendlyCollider != null)
+                {
+                    Physics.IgnoreCollision(_gateCollider, friendlyCollider);
+                }
+            }
         }
 
         private int CountOwnedHexes()

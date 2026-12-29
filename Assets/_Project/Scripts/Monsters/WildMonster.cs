@@ -1,4 +1,5 @@
 using System;
+using Civilization.World;
 using UnityEngine;
 
 namespace Civilization.Monsters
@@ -32,6 +33,7 @@ namespace Civilization.Monsters
         private Vector3 _spawnPosition;
         private Vector3 _targetPosition;
         private Transform _playerTransform;
+        private LandPurchaseManager _landPurchaseManager;
         private Bounds _playfieldBounds;
         private float _pauseTimer;
         private float _fleeTimer;
@@ -56,6 +58,7 @@ namespace Civilization.Monsters
             _spawnPosition = ClampToPlayfield(transform.position);
             transform.position = _spawnPosition;
             data.Position = _spawnPosition;
+            _landPurchaseManager = FindAnyObjectByType<LandPurchaseManager>();
             _targetPosition = ChooseTargetPosition();
         }
 
@@ -89,6 +92,17 @@ namespace Civilization.Monsters
                 transform.position,
                 _targetPosition,
                 speed * deltaTime);
+            if (_landPurchaseManager != null &&
+                _landPurchaseManager.IsMonsterBlockedByPerimeter(
+                    transform.position,
+                    nextPosition))
+            {
+                _targetPosition = transform.position;
+                _pauseTimer = UnityEngine.Random.Range(0.35f, 1.25f);
+                data.Position = transform.position;
+                return;
+            }
+
             transform.position = ClampToPlayfield(nextPosition);
             data.Position = transform.position;
 

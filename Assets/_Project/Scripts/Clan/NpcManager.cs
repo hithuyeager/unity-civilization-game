@@ -12,12 +12,23 @@ namespace Civilization.Clan
         private const float NpcCenterOffsetFromHouse = -0.45f;
 
         private readonly List<NpcData> _npcs = new();
+        private readonly List<GameObject> _npcObjects = new();
         private int _nextNpcId = 1;
+
+        /// <summary>
+        /// Raised when a friendly NPC visual has been created.
+        /// </summary>
+        public event System.Action<GameObject> NpcSpawned;
 
         /// <summary>
         /// Gets the NPC state records managed by this component.
         /// </summary>
         public IReadOnlyList<NpcData> Npcs => _npcs;
+
+        /// <summary>
+        /// Gets the visual objects for the managed NPCs.
+        /// </summary>
+        public IReadOnlyList<GameObject> NpcObjects => _npcObjects;
 
         /// <summary>
         /// Gets whether NPCs have been unlocked by placing a house.
@@ -59,6 +70,8 @@ namespace Civilization.Clan
                 CurrentJob = "None"
             });
 
+            _npcObjects.Add(npcObject);
+            NpcSpawned?.Invoke(npcObject);
             _nextNpcId++;
         }
     }

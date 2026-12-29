@@ -74,6 +74,8 @@ namespace Civilization.Building
             {
                 Debug.LogError("BuildManager requires a LandPurchaseManager reference.", this);
             }
+
+            _homes.AddRange(FindObjectsByType<HomeBuilding>(FindObjectsInactive.Include));
         }
 
         private void Update()
@@ -109,7 +111,7 @@ namespace Civilization.Building
         {
             if (_homes.Count > 0)
             {
-                Debug.LogWarning("Only one Home can be placed.", this);
+                Debug.LogWarning("Only one Home is allowed.", this);
                 return;
             }
 
@@ -121,9 +123,9 @@ namespace Civilization.Building
 
             Vector3 forward = GetFlatForward();
             Vector3 groundPosition = GetGroundPosition(forward);
-            if (!landPurchaseManager.TryGetOwnedHexAt(groundPosition, out HexCoord homeHex))
+            if (!landPurchaseManager.TryGetHexAt(groundPosition, out HexCoord homeHex))
             {
-                Debug.Log("Cannot place a Home on land not owned by the player.", this);
+                Debug.Log("Cannot place a Home outside the hex grid.", this);
                 return;
             }
 
@@ -141,14 +143,21 @@ namespace Civilization.Building
             homeObject.transform.localScale = new Vector3(4f, 3f, 4f);
             homeObject.GetComponent<Renderer>().material.color = new Color(0.78f, 0.42f, 0.2f);
 
+            if (!landPurchaseManager.TryClaimHexForHome(homeHex, playerMover.State.OwnerId))
+            {
+                Destroy(homeObject);
+                if (!freeBuildForTesting)
+                {
+                    playerGatherer.Inventory.Add(ResourceType.Wood, HomeWoodCost);
+                }
+
+                Debug.LogError($"Failed to claim the Home hex {homeHex}.", this);
+                return;
+            }
+
             HomeBuilding home = homeObject.AddComponent<HomeBuilding>();
             _homes.Add(home);
             AddBuildingData(BuildingType.Home, homeObject.transform);
-
-            if (!landPurchaseManager.TryBuildWallsForOwnedHex(homeHex))
-            {
-                Debug.LogError($"Failed to build perimeter walls for owned hex {homeHex}.", this);
-            }
         }
 
         /// <summary>
