@@ -69,12 +69,22 @@ namespace Civilization.Monsters
         private bool _visualsCached;
         private float _hitFlashRemaining;
 
+        private bool _isRaidDog;
+        private float _raidLeaveRemaining;
+        private bool _hasLeftRaid;
+        private float _raidMoveSpeed = 4.5f;
+        private bool _windingUpOnWall;
+        private WallEdgeKey _windingUpWallKey;
+
         public MonsterData Data => data;
         public bool IsCaptured => data != null && data.IsCaptured;
         public bool IsDead => _isDead;
         public bool IsFleeing => _isFleeing;
         public bool IsChasing => _isChasing;
         public bool IsWindingUp => _isWindingUp;
+        public bool IsRaidDog => _isRaidDog;
+        public bool HasLeftRaid => _hasLeftRaid;
+        public float RemainingLeaveSeconds => Mathf.Max(0f, _raidLeaveRemaining);
 
         private void Start()
         {
@@ -120,6 +130,29 @@ namespace Civilization.Monsters
 
             float deltaTime = Time.deltaTime;
             UpdateVisuals(deltaTime);
+
+            if (_isRaidDog)
+            {
+                if (_hasLeftRaid)
+                {
+                    return;
+                }
+
+                _raidLeaveRemaining -= deltaTime;
+                if (_raidLeaveRemaining <= 0f)
+                {
+                    _hasLeftRaid = true;
+                    _raidLeaveRemaining = 0f;
+                    CancelDogAttack();
+                    data.Position = transform.position;
+                    Destroy(gameObject);
+                    return;
+                }
+
+                UpdateRaidDog(deltaTime);
+                data.Position = transform.position;
+                return;
+            }
 
             if (_isFleeing)
             {
@@ -260,6 +293,31 @@ namespace Civilization.Monsters
         }
 
         /// <summary>
+        /// Turns this Dog into a raid attacker that leaves after the supplied play time.
+        /// </summary>
+        public void ConfigureRaidDog(float leaveSeconds, float moveSpeed)
+        {
+            _isRaidDog = true;
+            _raidLeaveRemaining = Mathf.Max(0.01f, leaveSeconds);
+            _raidMoveSpeed = Mathf.Max(0.01f, moveSpeed);
+            _isFleeing = false;
+            _isChasing = false;
+            _hasLeftRaid = false;
+            CancelDogAttack();
+        }
+
+        /// <summary>
+        /// Restores a saved raid Dog's current HP without exceeding its maximum.
+        /// </summary>
+        public void SetCurrentHp(float hp)
+        {
+            if (data != null && !_isDead)
+            {
+                data.CurrentHp = Mathf.Clamp(hp, 0f, data.MaxHp);
+            }
+        }
+
+        /// <summary>
         /// Lowers this monster's current HP and logs the remaining amount.
         /// </summary>
         public void TakeDamage(float amount)
@@ -285,6 +343,12 @@ namespace Civilization.Monsters
                 CancelDogAttack();
                 data.Position = transform.position;
                 Destroy(gameObject);
+                return;
+            }
+
+            if (_isRaidDog)
+            {
+                _pauseTimer = 0f;
                 return;
             }
 
@@ -422,6 +486,111 @@ namespace Civilization.Monsters
             return true;
         }
 
+        private void UpdateRaidDog(float deltaTime)
+        {
+            if (_attackCooldownRemaining > 0f)
+            {
+                _attackCooldownRemaining = Mathf.Max(0f, _attackCooldownRemaining - deltaTime);
+            }
+
+            if (_playerTransform == null || _playerState == null)
+            {
+                CancelDogAttack();
+                return;
+            }
+
+            Vector3 playerPosition = _playerTransform.position;
+            bool blocked = _landPurchaseManager != null &&
+                _landPurchaseManager.IsMonsterBlockedByPerimeter(transform.position, playerPosition);
+            bool targetIsWall = _playerState.Health <= 0f || blocked;
+            Vector3 targetPosition;
+            float distance;
+            WallEdgeKey wallKey = default;
+
+            if (!targetIsWall)
+            {
+                targetPosition = playerPosition;
+                targetPosition.y = _groundY;
+                distance = FlatDistance(transform.position, targetPosition);
+            }
+            else
+            {
+                if (_landPurchaseManager == null ||
+                    !_landPurchaseManager.TryGetNearestIntactSegment(
+                        transform.position,
+                        out wallKey,
+                        out targetPosition,
+                        out distance))
+                {
+                    if (_isWindingUp && _windingUpOnWall)
+                    {
+                        CancelDogAttack();
+                    }
+
+                    return;
+                }
+
+                targetPosition.y = _groundY;
+            }
+
+            Vector3 look = targetPosition - transform.position;
+            look.y = 0f;
+            if (look.sqrMagnitude > 0.0001f)
+            {
+                transform.rotation = Quaternion.LookRotation(look);
+            }
+
+            if (_isWindingUp)
+            {
+                _windUpRemaining -= deltaTime;
+                if (_windUpRemaining <= 0f)
+                {
+                    bool wasWallAttack = _windingUpOnWall;
+                    WallEdgeKey attackedWallKey = _windingUpWallKey;
+                    _isWindingUp = false;
+                    _windUpRemaining = 0f;
+                    _windUpTotal = 0f;
+                    _windingUpOnWall = false;
+                    _attackCooldownRemaining = attackCooldownSeconds;
+
+                    if (wasWallAttack)
+                    {
+                        if (_landPurchaseManager != null && _landPurchaseManager.IsSegmentIntact(attackedWallKey))
+                        {
+                            _landPurchaseManager.DamageSegment(attackedWallKey, attackDamage);
+                        }
+                    }
+                    else if (CanDogHitPlayer(distance, blocked))
+                    {
+                        _playerState.SetHealth(_playerState.Health - attackDamage);
+                        Debug.Log($"Dog attacked for {attackDamage} damage. Player Health: {_playerState.Health}.", this);
+                    }
+                }
+
+                return;
+            }
+
+            if (_attackCooldownRemaining > 0f)
+            {
+                return;
+            }
+
+            if (distance <= attackRange)
+            {
+                _isWindingUp = true;
+                _windingUpOnWall = targetIsWall;
+                _windingUpWallKey = wallKey;
+                _windUpRemaining = windUpSeconds;
+                _windUpTotal = Mathf.Max(windUpSeconds, 0.0001f);
+                return;
+            }
+
+            float speed = Mathf.Max(0.01f, _raidMoveSpeed);
+            Vector3 nextPosition = Vector3.MoveTowards(transform.position, targetPosition, speed * deltaTime);
+            nextPosition.y = _groundY;
+            transform.position = ClampToPlayfield(nextPosition);
+        }
+
         private bool CanDogHitPlayer(float distance, bool blocked)
         {
             if (blocked || distance > attackRange || _playerState == null || _playerState.Health <= 0f)
@@ -454,6 +623,7 @@ namespace Civilization.Monsters
             _isWindingUp = false;
             _windUpRemaining = 0f;
             _windUpTotal = 0f;
+            _windingUpOnWall = false;
         }
 
         private void HandlePlayerTeleported()

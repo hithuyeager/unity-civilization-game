@@ -1,5 +1,7 @@
 using Civilization.Core;
+using Civilization.Monsters;
 using Civilization.Player;
+using Civilization.World;
 using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.InputSystem;
@@ -20,6 +22,8 @@ namespace Civilization.UI
 
         private GameState _state;
         private PlayerGatherer _playerGatherer;
+        private DogRaidDirector _raidDirector;
+        private LandPurchaseManager _landPurchaseManager;
         private GUIStyle _readoutStyle;
         private float _health;
         private float _maxHealth;
@@ -49,6 +53,8 @@ namespace Civilization.UI
 
             _state = playerMover.State;
             _playerGatherer = playerMover.GetComponent<PlayerGatherer>();
+            _raidDirector = FindAnyObjectByType<DogRaidDirector>();
+            _landPurchaseManager = FindAnyObjectByType<LandPurchaseManager>();
             if (buildManager == null)
             {
                 buildManager = playerMover.GetComponent<Civilization.Building.BuildManager>();
@@ -174,6 +180,7 @@ namespace Civilization.UI
 
             DrawBar(new Rect(20f, 20f, 260f, 24f), "Health", _health, _maxHealth, HealthColor);
             DrawBar(new Rect(20f, 50f, 260f, 24f), "Energy", _energy, _maxEnergy, EnergyColor);
+            DrawRaidAndWallStatus();
             DrawInventory();
 
             if (_state != null)
@@ -208,14 +215,14 @@ namespace Civilization.UI
                     _readoutStyle);
             }
 #if UNITY_EDITOR
-            GUI.Label(new Rect(20f, 202f, 520f, 22f), "F1: damage Health   F2: drain Energy   F3: refill both   F4: spawn test Dog", _readoutStyle);
+            GUI.Label(new Rect(20f, 202f, 760f, 22f), "F1: damage Health   F2: drain Energy   F3: refill both   F4: spawn test Dog   F5: start Dog raid now", _readoutStyle);
 #endif
 
             if (_helpVisible)
             {
-                Rect helpRect = new Rect(Screen.width - 330f, 20f, 310f, 280f);
+                Rect helpRect = new Rect(Screen.width - 330f, 20f, 310f, 306f);
                 GUI.Box(helpRect, "Controls (H to close)");
-                GUI.Label(new Rect(helpRect.x + 12f, helpRect.y + 32f, 286f, 220f),
+                GUI.Label(new Rect(helpRect.x + 12f, helpRect.y + 32f, 286f, 250f),
                     "B - Place Home\n" +
                     "L - Buy hex at player position\n" +
                     "U - Upgrade clan\n" +
@@ -226,6 +233,7 @@ namespace Civilization.UI
                     "J - Melee combo (3 hits)\n" +
                     "Q - Dodge (20 Energy)\n" +
                     "C - Capture weakened monster\n" +
+                    "R - Repair nearby wall or gate\n" +
                     "T - Teleport Home\n" +
                     "F - Restore near Home",
                     _readoutStyle);
@@ -245,6 +253,55 @@ namespace Civilization.UI
                     new Rect(Screen.width * 0.5f - 170f, 20f, 340f, 34f),
                     "VICTORY",
                     _readoutStyle);
+            }
+        }
+
+        private void DrawRaidAndWallStatus()
+        {
+            float y = 80f;
+            if (_raidDirector != null)
+            {
+                if (_raidDirector.TryGetWarningRemaining(out float warningRemaining))
+                {
+                    int totalSeconds = Mathf.CeilToInt(warningRemaining);
+                    GUI.Label(
+                        new Rect(20f, y, 620f, 22f),
+                        $"Dog raid incoming: {totalSeconds / 60}:{totalSeconds % 60:00}",
+                        _readoutStyle);
+                    y += 24f;
+                }
+                else if (_raidDirector.IsRaidActive)
+                {
+                    GUI.Label(
+                        new Rect(20f, y, 620f, 22f),
+                        $"Dog raid active: {_raidDirector.RemainingRaidDogs} Dogs",
+                        _readoutStyle);
+                    y += 24f;
+                }
+            }
+
+            if (_landPurchaseManager != null &&
+                _state != null &&
+                _landPurchaseManager.TryGetNearestDamagedSegment(
+                    playerMover.transform.position,
+                    15f,
+                    out WallSegmentStatus status))
+            {
+                string label = status.IsGate ? "Gate" : "Wall";
+                if (status.Hp <= 0f)
+                {
+                    label += " destroyed";
+                }
+
+                string text = $"{label} HP: {status.Hp:0} / {status.MaxHp:0}";
+                if (status.Distance <= _landPurchaseManager.RepairRange)
+                {
+                    text += _landPurchaseManager.RepairWoodCost > 0
+                        ? $"   R - Repair ({_landPurchaseManager.RepairWoodCost} Wood)"
+                        : "   R - Repair";
+                }
+
+                GUI.Label(new Rect(20f, y, 760f, 22f), text, _readoutStyle);
             }
         }
 

@@ -1123,6 +1123,7 @@ GameObject:
   - component: {fileID: 1486251850}
   - component: {fileID: 1486251851}
   - component: {fileID: 1486251852}
+  - component: {fileID: 1486251853}
   m_Layer: 0
   m_Name: WorldManager
   m_TagString: Untagged
@@ -1206,6 +1207,10 @@ MonoBehaviour:
   goldCost: 10
   woodCost: 10
   freeBuyForTesting: 1
+  wallMaxHp: 100
+  gateMaxHp: 150
+  repairWoodCost: 5
+  repairRange: 3.5
 --- !u!114 &1486251852
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -1221,6 +1226,33 @@ MonoBehaviour:
   gridManager: {fileID: 1486251847}
   playerTransform: {fileID: 354706926}
   playerMover: {fileID: 354706921}
+--- !u!114 &1486251853
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1486251846}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 6f2b8d41c9a74e13b5d0a7e2f4c81b93, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::Civilization.Monsters.DogRaidDirector
+  graceSeconds: 1200
+  intervalSeconds: 900
+  warningSeconds: 60
+  minDogs: 1
+  maxDogs: 3
+  dogLeaveSeconds: 120
+  dogMaxHp: 60
+  dogAttackDamage: 10
+  dogWindUpSeconds: 0.8
+  dogAttackRange: 2.5
+  dogAttackCooldownSeconds: 0.6
+  dogChaseSpeedMultiplier: 1.8
+  dogMoveSpeed: 4.5
+  spawnDistanceOutsideWall: 4
+  spawnPlanePadding: 2
 --- !u!1 &1587210945
 GameObject:
   m_ObjectHideFlags: 0

@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using Civilization.Clan;
 using Civilization.Core;
+using Civilization.Monsters;
 using Civilization.Player;
 using Civilization.World;
 using UnityEngine;
@@ -19,6 +20,7 @@ namespace Civilization.Building
         [SerializeField] private PlayerGatherer playerGatherer;
         [SerializeField] private NpcManager npcManager;
         [SerializeField] private LandPurchaseManager landPurchaseManager;
+        [SerializeField] private DogRaidDirector raidDirector;
         [SerializeField, Min(0.5f)] private float placementDistance = 3f;
         [SerializeField] private bool freeBuildForTesting = true;
         [SerializeField, Min(0)] private int npcHouseWoodCost = 15;
@@ -87,6 +89,11 @@ namespace Civilization.Building
             if (landPurchaseManager == null)
             {
                 landPurchaseManager = FindAnyObjectByType<LandPurchaseManager>();
+            }
+
+            if (raidDirector == null)
+            {
+                raidDirector = FindAnyObjectByType<DogRaidDirector>();
             }
 
             if (playerMover == null)
@@ -189,6 +196,7 @@ namespace Civilization.Building
             _homes.Add(home);
             playerMover.State.HomePosition = homeObject.transform.position;
             playerMover.State.HasHome = true;
+            raidDirector?.NotifyHomePlaced();
             AddBuildingData(BuildingType.Home, homeObject.transform);
             _saveManager?.SaveNow();
         }

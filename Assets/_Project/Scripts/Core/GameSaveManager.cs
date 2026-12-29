@@ -17,7 +17,8 @@ namespace Civilization.Core
     [DefaultExecutionOrder(-1000)]
     public sealed class GameSaveManager : MonoBehaviour
     {
-        private const int CurrentSchemaVersion = 1;
+        private const int CurrentSchemaVersion = 2;
+        private const int MinimumSupportedSchemaVersion = 1;
         private const float AutosaveIntervalSeconds = 60f;
         private const string SaveFileName = "civilization-save.json";
 
@@ -45,6 +46,13 @@ namespace Civilization.Core
             public int Currency;
             public int ClanLevel = 1;
             public List<Vector3> NpcHousePositions = new();
+            public List<WallDamageEntry> WallDamage = new();
+            public bool HasGate;
+            public HexCoord GateHex;
+            public int GateEdgeIndex;
+            public float RaidSecondsUntilNext = -1f;
+            public bool RaidActive;
+            public List<RaidDogState> RaidDogs = new();
         }
 
         private enum SaveReadResult
@@ -61,7 +69,9 @@ namespace Civilization.Core
         private BuildManager _buildManager;
         private LandPurchaseManager _landPurchaseManager;
         private DragonSpawner _dragonSpawner;
+        private DogRaidDirector _raidDirector;
         private GameState _pendingState;
+        private int _pendingSchemaVersion;
         private float _autosaveTimer;
         private bool _hasPendingSave;
         private bool _sceneReady;
@@ -84,7 +94,7 @@ namespace Civilization.Core
                 return;
             }
 
-            SaveReadResult result = ReadSave(out _pendingState);
+            SaveReadResult result = ReadSave(out _pendingState, out _pendingSchemaVersion);
             _hasPendingSave = result == SaveReadResult.Loaded;
         }
 
@@ -102,6 +112,11 @@ namespace Civilization.Core
                 ResetNewGameState();
                 ResetWorld();
                 return;
+            }
+
+            if (_pendingSchemaVersion == 1)
+            {
+                TryBackupSave("v1");
             }
 
             if (!ValidateWorldState(_pendingState))
@@ -163,6 +178,7 @@ namespace Civilization.Core
             GameState state = _playerMover.State;
             state.EnsureInitialized();
             state.Position = _playerMover.transform.position;
+            _raidDirector?.SyncToState(state);
 
             string json;
             try
@@ -198,7 +214,12 @@ namespace Civilization.Core
                 return false;
             }
 
-            SaveReadResult result = ReadSave(out GameState loadedState);
+            SaveReadResult result = ReadSave(out GameState loadedState, out int schemaVersion);
+            if (result == SaveReadResult.Loaded && schemaVersion == 1)
+            {
+                TryBackupSave("v1");
+            }
+
             if (result == SaveReadResult.Loaded && ValidateWorldState(loadedState))
             {
                 ApplyState(loadedState);
@@ -222,6 +243,7 @@ namespace Civilization.Core
             _buildManager = _playerMover.GetComponent<BuildManager>();
             _landPurchaseManager = FindAnyObjectByType<LandPurchaseManager>();
             _dragonSpawner = FindAnyObjectByType<DragonSpawner>();
+            _raidDirector = FindAnyObjectByType<DogRaidDirector>();
 
             if (_gridManager == null)
             {
@@ -243,15 +265,22 @@ namespace Civilization.Core
                 Debug.LogError("GameSaveManager requires a DragonSpawner in the scene.", this);
             }
 
+            if (_raidDirector == null)
+            {
+                Debug.LogError("GameSaveManager requires a DogRaidDirector in the scene.", this);
+            }
+
             return _gridManager != null &&
                    _buildManager != null &&
                    _landPurchaseManager != null &&
-                   _dragonSpawner != null;
+                   _dragonSpawner != null &&
+                   _raidDirector != null;
         }
 
-        private SaveReadResult ReadSave(out GameState loadedState)
+        private SaveReadResult ReadSave(out GameState loadedState, out int schemaVersion)
         {
             loadedState = null;
+            schemaVersion = 0;
             string path = GetPersistentSavePath();
             string json;
 
@@ -312,11 +341,14 @@ namespace Civilization.Core
                 return SaveReadResult.Invalid;
             }
 
-            if (document.SchemaVersion != CurrentSchemaVersion)
+            if (document.SchemaVersion < MinimumSupportedSchemaVersion ||
+                document.SchemaVersion > CurrentSchemaVersion)
             {
                 BackupInvalidSave($"unsupported schema version {document.SchemaVersion}");
                 return SaveReadResult.Invalid;
             }
+
+            schemaVersion = document.SchemaVersion;
 
             if (!TryCreateGameState(document.State, out loadedState) || !ValidateGameState(loadedState))
             {
@@ -346,7 +378,18 @@ namespace Civilization.Core
                 ClanLevel = Mathf.Clamp(state.ClanLevel, 1, 3),
                 NpcHousePositions = state.NpcHousePositions != null
                     ? new List<Vector3>(state.NpcHousePositions)
-                    : new List<Vector3>()
+                    : new List<Vector3>(),
+                WallDamage = state.WallDamage != null
+                    ? new List<WallDamageEntry>(state.WallDamage)
+                    : new List<WallDamageEntry>(),
+                HasGate = state.HasGate,
+                GateHex = state.GateHex,
+                GateEdgeIndex = state.GateEdgeIndex,
+                RaidSecondsUntilNext = state.RaidSecondsUntilNext,
+                RaidActive = state.RaidActive,
+                RaidDogs = state.RaidDogs != null
+                    ? new List<RaidDogState>(state.RaidDogs)
+                    : new List<RaidDogState>()
             };
         }
 
@@ -375,7 +418,18 @@ namespace Civilization.Core
                 ClanLevel = savedState.ClanLevel >= 1 ? Mathf.Clamp(savedState.ClanLevel, 1, 3) : 1,
                 NpcHousePositions = savedState.NpcHousePositions != null
                     ? new List<Vector3>(savedState.NpcHousePositions)
-                    : new List<Vector3>()
+                    : new List<Vector3>(),
+                WallDamage = savedState.WallDamage != null
+                    ? new List<WallDamageEntry>(savedState.WallDamage)
+                    : new List<WallDamageEntry>(),
+                HasGate = savedState.HasGate,
+                GateHex = savedState.GateHex,
+                GateEdgeIndex = savedState.GateEdgeIndex,
+                RaidSecondsUntilNext = savedState.RaidSecondsUntilNext,
+                RaidActive = savedState.RaidActive,
+                RaidDogs = savedState.RaidDogs != null
+                    ? new List<RaidDogState>(savedState.RaidDogs)
+                    : new List<RaidDogState>()
             };
             state.EnsureInitialized();
             state.SetMaxHealth(savedState.MaxHealth);
@@ -391,8 +445,11 @@ namespace Civilization.Core
                 state.Inventory == null ||
                 state.OwnedHexes == null ||
                 state.NpcHousePositions == null ||
+                state.WallDamage == null ||
+                state.RaidDogs == null ||
                 !IsFinite(state.Position) ||
-                !IsFinite(state.HomePosition))
+                !IsFinite(state.HomePosition) ||
+                !IsFinite(state.RaidSecondsUntilNext))
             {
                 return false;
             }
@@ -400,6 +457,32 @@ namespace Civilization.Core
             if (state.ClanLevel < 1 || state.ClanLevel > 3)
             {
                 return false;
+            }
+
+            for (int i = 0; i < state.WallDamage.Count; i++)
+            {
+                WallDamageEntry entry = state.WallDamage[i];
+                if (entry.EdgeIndex < 0 ||
+                    entry.EdgeIndex >= 6 ||
+                    !IsFinite(entry.Hp) ||
+                    entry.Hp < 0f)
+                {
+                    return false;
+                }
+            }
+
+            for (int i = 0; i < state.RaidDogs.Count; i++)
+            {
+                RaidDogState dog = state.RaidDogs[i];
+                if (!IsFinite(dog.Position) ||
+                    !IsFinite(dog.Hp) ||
+                    !IsFinite(dog.MaxHp) ||
+                    !IsFinite(dog.LeaveSecondsRemaining) ||
+                    dog.Hp < 0f ||
+                    dog.MaxHp <= 0f)
+                {
+                    return false;
+                }
             }
 
             var uniqueHousePositions = new HashSet<Vector3>();
@@ -512,6 +595,38 @@ namespace Civilization.Core
             return true;
         }
 
+        private bool TryBackupSave(string tag)
+        {
+            string savePath = GetPersistentSavePath();
+            string backupPath = savePath + "." + tag + "-" +
+                                DateTime.UtcNow.ToString("yyyyMMddTHHmmssfffZ") + "-" +
+                                Guid.NewGuid().ToString("N") + ".bak";
+            try
+            {
+                File.Copy(savePath, backupPath, false);
+                Debug.Log($"Backed up the {tag} save to '{backupPath}' before loading it with schema {CurrentSchemaVersion}.", this);
+                return true;
+            }
+            catch (IOException exception)
+            {
+                Debug.LogError($"Could not back up the {tag} save: {exception.Message}", this);
+                _saveBlocked = true;
+                return false;
+            }
+            catch (UnauthorizedAccessException exception)
+            {
+                Debug.LogError($"Could not back up the {tag} save: {exception.Message}", this);
+                _saveBlocked = true;
+                return false;
+            }
+            catch (SecurityException exception)
+            {
+                Debug.LogError($"Could not back up the {tag} save: {exception.Message}", this);
+                _saveBlocked = true;
+                return false;
+            }
+        }
+
         private bool WriteAtomically(string json)
         {
             string savePath = GetPersistentSavePath();
@@ -584,6 +699,15 @@ namespace Civilization.Core
             state.ClanLevel = Mathf.Clamp(loadedState.ClanLevel, 1, 3);
             state.NpcHousePositions.Clear();
             state.NpcHousePositions.AddRange(loadedState.NpcHousePositions);
+            state.WallDamage.Clear();
+            state.WallDamage.AddRange(loadedState.WallDamage);
+            state.HasGate = loadedState.HasGate;
+            state.GateHex = loadedState.GateHex;
+            state.GateEdgeIndex = loadedState.GateEdgeIndex;
+            state.RaidSecondsUntilNext = loadedState.RaidSecondsUntilNext;
+            state.RaidActive = loadedState.RaidActive;
+            state.RaidDogs.Clear();
+            state.RaidDogs.AddRange(loadedState.RaidDogs);
             state.SetMaxHealth(loadedState.MaxHealth);
             state.SetMaxEnergy(loadedState.MaxEnergy);
             state.SetEnergy(loadedState.Energy);
@@ -606,6 +730,13 @@ namespace Civilization.Core
             state.Currency = 0;
             state.ClanLevel = 1;
             state.NpcHousePositions.Clear();
+            state.WallDamage.Clear();
+            state.HasGate = false;
+            state.GateHex = default;
+            state.GateEdgeIndex = 0;
+            state.RaidSecondsUntilNext = -1f;
+            state.RaidActive = false;
+            state.RaidDogs.Clear();
         }
 
         private void RestoreWorld()
@@ -620,6 +751,7 @@ namespace Civilization.Core
             _buildManager.RestoreHomeFromState(state);
             _buildManager.RestoreNpcHousesFromState(state);
             _dragonSpawner.RestoreDragonState(state.DragonDefeated);
+            _raidDirector.RestoreFromState(state);
         }
 
         private void ResetWorld()
@@ -639,6 +771,7 @@ namespace Civilization.Core
             _buildManager.RestoreHomeFromState(state);
             _buildManager.RestoreNpcHousesFromState(state);
             _dragonSpawner.RestoreDragonState(false);
+            _raidDirector.ResetForNewGame();
         }
 
         private static bool IsFinite(Vector3 value)

@@ -21,14 +21,64 @@ namespace Civilization.World
         [SerializeField, Min(0)] private int goldCost = 10;
         [SerializeField, Min(0)] private int woodCost = 10;
         [SerializeField] private bool freeBuyForTesting = true;
+        [Header("Wall defense")]
+        [SerializeField, Min(1f)] private float wallMaxHp = 100f;
+        [SerializeField, Min(1f)] private float gateMaxHp = 150f;
+        [SerializeField, Min(0)] private int repairWoodCost = 5;
+        [SerializeField, Min(0.1f)] private float repairRange = 3.5f;
+
+        private sealed class PerimeterSegment
+        {
+            public WallEdgeKey Key;
+            public bool IsGate;
+            public float Hp;
+            public Vector3 Start;
+            public Vector3 End;
+            public Vector3 Midpoint;
+            public Vector3 Outward;
+            public readonly List<GameObject> Objects = new();
+            public readonly List<Collider> Colliders = new();
+        }
+
+        private readonly struct ExposedEdge
+        {
+            public ExposedEdge(WallEdgeKey key, Vector3 start, Vector3 end, Vector3 midpoint, Vector3 outward)
+            {
+                Key = key;
+                Start = start;
+                End = end;
+                Midpoint = midpoint;
+                Outward = outward;
+            }
+
+            public WallEdgeKey Key { get; }
+            public Vector3 Start { get; }
+            public Vector3 End { get; }
+            public Vector3 Midpoint { get; }
+            public Vector3 Outward { get; }
+        }
 
         private readonly List<Collider> _perimeterColliders = new();
+        private readonly Dictionary<WallEdgeKey, PerimeterSegment> _segments = new();
+        private readonly List<PerimeterSegment> _segmentList = new();
         private Collider[] _playerColliders;
         private Collider _gateCollider;
         private NpcManager _npcManager;
         private GameState _gameState;
         private GameSaveManager _saveManager;
         private bool _hasHome;
+        private bool _hasGate;
+        private WallEdgeKey _gateKey;
+
+        /// <summary>
+        /// Gets the Wood cost to fully repair one damaged or destroyed segment.
+        /// </summary>
+        public int RepairWoodCost => repairWoodCost;
+
+        /// <summary>
+        /// Gets how close the player must stand to a segment to repair it.
+        /// </summary>
+        public float RepairRange => repairRange;
 
         private void OnValidate()
         {
@@ -133,7 +183,17 @@ namespace Civilization.World
         private void Update()
         {
             Keyboard keyboard = Keyboard.current;
-            if (keyboard == null || !keyboard.lKey.wasPressedThisFrame)
+            if (keyboard == null)
+            {
+                return;
+            }
+
+            if (keyboard.rKey.wasPressedThisFrame && playerTransform != null && _gameState != null)
+            {
+                TryRepairNearest(playerTransform.position);
+            }
+
+            if (!keyboard.lKey.wasPressedThisFrame)
             {
                 return;
             }
@@ -253,13 +313,13 @@ namespace Civilization.World
         }
 
         /// <summary>
-        /// Gets the world position of the territory gate when it has been rebuilt.
+        /// Gets the world position of the territory gate's edge midpoint, even when that segment is destroyed.
         /// </summary>
         public bool TryGetGatePosition(out Vector3 gatePosition)
         {
-            if (_gateCollider != null)
+            if (_hasGate && _segments.TryGetValue(_gateKey, out PerimeterSegment segment))
             {
-                gatePosition = _gateCollider.transform.position;
+                gatePosition = segment.Midpoint;
                 return true;
             }
 
@@ -361,6 +421,7 @@ namespace Civilization.World
             else
             {
                 ClearPerimeterWalls();
+                ClearWallStateInGameState();
             }
 
             return true;
@@ -424,6 +485,202 @@ namespace Civilization.World
                    tile.IsOwned;
         }
 
+        /// <summary>
+        /// Applies damage to the intact segment on the supplied edge, destroying it at zero HP.
+        /// </summary>
+        public bool DamageSegment(WallEdgeKey key, float amount)
+        {
+            if (amount <= 0f || float.IsNaN(amount) || float.IsInfinity(amount))
+            {
+                return false;
+            }
+
+            if (!_segments.TryGetValue(key, out PerimeterSegment segment) || segment.Hp <= 0f)
+            {
+                return false;
+            }
+
+            float maxHp = GetMaxHp(segment);
+            segment.Hp = Mathf.Max(0f, segment.Hp - amount);
+            bool destroyed = segment.Hp <= 0f;
+            if (destroyed)
+            {
+                segment.Hp = 0f;
+                DestroySegmentObjects(segment);
+            }
+
+            WriteWallStateToGameState();
+            if (destroyed)
+            {
+                Debug.Log($"{(segment.IsGate ? "Gate" : "Wall")} segment {key} destroyed.", this);
+                _saveManager?.SaveNow();
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// Reports whether the segment on the supplied edge still has HP and stands.
+        /// </summary>
+        public bool IsSegmentIntact(WallEdgeKey key)
+        {
+            return _segments.TryGetValue(key, out PerimeterSegment segment) && segment.Hp > 0f;
+        }
+
+        /// <summary>
+        /// Finds the nearest standing segment and the closest point on it.
+        /// </summary>
+        public bool TryGetNearestIntactSegment(
+            Vector3 from,
+            out WallEdgeKey key,
+            out Vector3 targetPoint,
+            out float distance)
+        {
+            bool found = false;
+            float bestDistance = float.PositiveInfinity;
+            key = default;
+            targetPoint = default;
+            for (int i = 0; i < _segmentList.Count; i++)
+            {
+                PerimeterSegment segment = _segmentList[i];
+                if (segment.Hp <= 0f)
+                {
+                    continue;
+                }
+
+                Vector3 point = ClosestPointOnSegmentXZ(from, segment.Start, segment.End);
+                float candidateDistance = FlatDistanceXZ(from, point);
+                if (candidateDistance < bestDistance)
+                {
+                    bestDistance = candidateDistance;
+                    key = segment.Key;
+                    targetPoint = point;
+                    found = true;
+                }
+            }
+
+            distance = found ? bestDistance : 0f;
+            return found;
+        }
+
+        /// <summary>
+        /// Returns the nearest damaged or destroyed segment within the supplied range.
+        /// </summary>
+        public bool TryGetNearestDamagedSegment(Vector3 from, float maxDistance, out WallSegmentStatus status)
+        {
+            bool found = false;
+            float bestDistance = maxDistance;
+            status = default;
+            for (int i = 0; i < _segmentList.Count; i++)
+            {
+                PerimeterSegment segment = _segmentList[i];
+                float maxHp = GetMaxHp(segment);
+                if (segment.Hp >= maxHp - 0.0001f)
+                {
+                    continue;
+                }
+
+                Vector3 point = ClosestPointOnSegmentXZ(from, segment.Start, segment.End);
+                float candidateDistance = FlatDistanceXZ(from, point);
+                if (candidateDistance <= bestDistance)
+                {
+                    bestDistance = candidateDistance;
+                    status = new WallSegmentStatus
+                    {
+                        Found = true,
+                        IsGate = segment.IsGate,
+                        Hp = segment.Hp,
+                        MaxHp = maxHp,
+                        Distance = candidateDistance,
+                        Midpoint = segment.Midpoint
+                    };
+                    found = true;
+                }
+            }
+
+            return found;
+        }
+
+        /// <summary>
+        /// Attempts to fully repair the nearest damaged or destroyed segment in range, paying Wood all-or-nothing.
+        /// </summary>
+        public bool TryRepairNearest(Vector3 position)
+        {
+            PerimeterSegment best = null;
+            float bestDistance = repairRange;
+            for (int i = 0; i < _segmentList.Count; i++)
+            {
+                PerimeterSegment segment = _segmentList[i];
+                float maxHp = GetMaxHp(segment);
+                if (segment.Hp >= maxHp - 0.0001f)
+                {
+                    continue;
+                }
+
+                Vector3 point = ClosestPointOnSegmentXZ(position, segment.Start, segment.End);
+                float candidateDistance = FlatDistanceXZ(position, point);
+                if (candidateDistance <= bestDistance)
+                {
+                    bestDistance = candidateDistance;
+                    best = segment;
+                }
+            }
+
+            if (best == null)
+            {
+                return false;
+            }
+
+            if (repairWoodCost > 0)
+            {
+                if (playerGatherer == null || playerGatherer.Inventory == null)
+                {
+                    return false;
+                }
+
+                var cost = new Dictionary<string, int>
+                {
+                    { ItemIds.Wood, repairWoodCost }
+                };
+                if (!playerGatherer.Inventory.Spend(cost))
+                {
+                    Debug.LogWarning($"Not enough Wood to repair. Required: {repairWoodCost}.", this);
+                    Civilization.UI.PlayerVitalsHud.ShowRefusedAction("Not enough resources");
+                    return false;
+                }
+            }
+
+            bool needsObjects = best.Objects.Count == 0;
+            best.Hp = GetMaxHp(best);
+            if (needsObjects)
+            {
+                CreateSegmentObjects(best);
+            }
+
+            WriteWallStateToGameState();
+            Debug.Log($"Repaired {(best.IsGate ? "gate" : "wall")} segment {best.Key}.", this);
+            _saveManager?.SaveNow();
+            return true;
+        }
+
+        /// <summary>
+        /// Picks a random exposed perimeter edge and reports its midpoint and outward direction.
+        /// </summary>
+        public bool TryGetRandomExposedEdge(out Vector3 midpoint, out Vector3 outward)
+        {
+            if (_segmentList.Count == 0)
+            {
+                midpoint = default;
+                outward = default;
+                return false;
+            }
+
+            PerimeterSegment segment = _segmentList[Random.Range(0, _segmentList.Count)];
+            midpoint = segment.Midpoint;
+            outward = segment.Outward;
+            return true;
+        }
+
         private bool IsAdjacentToOwnedHex(HexCoord coord)
         {
             IReadOnlyList<HexCoord> neighborDirections = gridManager.NeighborDirections;
@@ -452,6 +709,8 @@ namespace Civilization.World
         {
             ClearPerimeterWalls();
 
+            var exposed = new List<ExposedEdge>();
+            var exposedKeys = new HashSet<WallEdgeKey>();
             bool gateBuilt = false;
             foreach (KeyValuePair<HexCoord, HexTileData> entry in gridManager.Tiles)
             {
@@ -461,9 +720,6 @@ namespace Civilization.World
                 }
 
                 HexCoord coord = entry.Key;
-                Vector3 center = gridManager.HexToWorld(coord);
-                float radius = gridManager.HexRadius;
-
                 IReadOnlyList<HexCoord> neighborDirections = gridManager.NeighborDirections;
                 for (int edgeIndex = 0; edgeIndex < neighborDirections.Count; edgeIndex++)
                 {
@@ -474,28 +730,83 @@ namespace Civilization.World
                         continue;
                     }
 
-                    float startAngle = edgeIndex * 60f * Mathf.Deg2Rad;
-                    float endAngle = (edgeIndex + 1) * 60f * Mathf.Deg2Rad;
-                    Vector3 start = center + new Vector3(
-                        Mathf.Cos(startAngle) * radius,
-                        0f,
-                        Mathf.Sin(startAngle) * radius);
-                    Vector3 end = center + new Vector3(
-                        Mathf.Cos(endAngle) * radius,
-                        0f,
-                        Mathf.Sin(endAngle) * radius);
-
+                    GetEdgeGeometry(coord, edgeIndex, out Vector3 start, out Vector3 end, out Vector3 midpoint, out Vector3 outward);
+                    var key = new WallEdgeKey(coord, edgeIndex);
+                    exposed.Add(new ExposedEdge(key, start, end, midpoint, outward));
+                    exposedKeys.Add(key);
                     if (!gateBuilt)
                     {
-                        BuildGateSegment(start, end);
                         gateBuilt = true;
-                    }
-                    else
-                    {
-                        CreatePerimeterSegment(start, end);
                     }
                 }
             }
+
+            bool hasGate = false;
+            WallEdgeKey gateKey = default;
+            if (_gameState != null && _gameState.HasGate)
+            {
+                var savedGateKey = new WallEdgeKey(_gameState.GateHex, _gameState.GateEdgeIndex);
+                if (exposedKeys.Contains(savedGateKey))
+                {
+                    gateKey = savedGateKey;
+                    hasGate = true;
+                }
+            }
+
+            if (!hasGate && _hasGate && exposedKeys.Contains(_gateKey))
+            {
+                gateKey = _gateKey;
+                hasGate = true;
+            }
+
+            if (!hasGate && exposed.Count > 0)
+            {
+                gateKey = exposed[0].Key;
+                hasGate = true;
+            }
+
+            _hasGate = hasGate;
+            _gateKey = gateKey;
+
+            Dictionary<WallEdgeKey, float> savedHp = ReadSavedWallHp();
+            for (int i = 0; i < exposed.Count; i++)
+            {
+                ExposedEdge edge = exposed[i];
+                bool isGate = hasGate && edge.Key.Equals(gateKey);
+                var segment = new PerimeterSegment
+                {
+                    Key = edge.Key,
+                    IsGate = isGate,
+                    Start = edge.Start,
+                    End = edge.End,
+                    Midpoint = edge.Midpoint,
+                    Outward = edge.Outward
+                };
+                float maxHp = GetMaxHp(segment);
+                segment.Hp = savedHp.TryGetValue(edge.Key, out float hp)
+                    ? Mathf.Clamp(hp, 0f, maxHp)
+                    : maxHp;
+
+                _segments.Add(edge.Key, segment);
+                _segmentList.Add(segment);
+            }
+
+            for (int i = 0; i < _segmentList.Count; i++)
+            {
+                PerimeterSegment segment = _segmentList[i];
+                if (segment.Hp > 0f)
+                {
+                    CreateSegmentObjects(segment);
+                }
+            }
+
+            RebuildPerimeterColliderList();
+            if (_gateCollider != null)
+            {
+                ApplyGateCollisionFilters();
+            }
+
+            WriteWallStateToGameState();
         }
 
         private void ClearPerimeterWalls()
@@ -511,39 +822,236 @@ namespace Civilization.World
             }
 
             _perimeterColliders.Clear();
+            _segments.Clear();
+            _segmentList.Clear();
             _gateCollider = null;
         }
 
-        private void BuildGateSegment(Vector3 start, Vector3 end)
+        private void CreateSegmentObjects(PerimeterSegment segment)
         {
-            Vector3 direction = (end - start).normalized;
-            float width = Mathf.Min(GateWidth, Vector3.Distance(start, end) * 0.5f);
-            Vector3 halfGate = direction * (width * 0.5f);
-            Vector3 midpoint = (start + end) * 0.5f;
-            CreatePerimeterSegment(start, midpoint - halfGate);
-            CreatePerimeterSegment(midpoint + halfGate, end);
-
-            GameObject gate = BuildManager.CreateWallSegment(midpoint - halfGate, midpoint + halfGate);
-            gate.name = "Territory Gate";
-            gate.GetComponent<Renderer>().material.color = new Color(0.55f, 0.3f, 0.1f);
-            gate.transform.SetParent(transform, true);
-            _gateCollider = gate.GetComponent<Collider>();
-            if (_gateCollider != null)
+            if (segment.Objects.Count > 0)
             {
-                _perimeterColliders.Add(_gateCollider);
-                ApplyGateCollisionFilters();
+                return;
             }
+
+            if (!segment.IsGate)
+            {
+                CreateWallPart(segment, segment.Start, segment.End, false);
+                RebuildPerimeterColliderList();
+                return;
+            }
+
+            Vector3 midpoint = segment.Midpoint;
+            Vector3 direction = (segment.End - segment.Start).normalized;
+            float width = Mathf.Min(GateWidth, Vector3.Distance(segment.Start, segment.End) * 0.5f);
+            Vector3 halfGate = direction * (width * 0.5f);
+            CreateWallPart(segment, segment.Start, midpoint - halfGate, false);
+            CreateWallPart(segment, midpoint + halfGate, segment.End, false);
+            CreateWallPart(segment, midpoint - halfGate, midpoint + halfGate, true);
+            RebuildPerimeterColliderList();
+            ApplyGateCollisionFilters();
         }
 
-        private void CreatePerimeterSegment(Vector3 start, Vector3 end)
+        private void CreateWallPart(PerimeterSegment segment, Vector3 start, Vector3 end, bool isGateCenter)
         {
             GameObject wall = BuildManager.CreateWallSegment(start, end);
+            if (isGateCenter)
+            {
+                wall.name = "Territory Gate";
+                wall.GetComponent<Renderer>().material.color = new Color(0.55f, 0.3f, 0.1f);
+            }
+
             wall.transform.SetParent(transform, true);
+            segment.Objects.Add(wall);
             Collider wallCollider = wall.GetComponent<Collider>();
             if (wallCollider != null)
             {
-                _perimeterColliders.Add(wallCollider);
+                segment.Colliders.Add(wallCollider);
+                if (isGateCenter)
+                {
+                    _gateCollider = wallCollider;
+                }
             }
+        }
+
+        private void DestroySegmentObjects(PerimeterSegment segment)
+        {
+            for (int i = 0; i < segment.Objects.Count; i++)
+            {
+                GameObject wallObject = segment.Objects[i];
+                if (wallObject != null)
+                {
+                    wallObject.SetActive(false);
+                    Destroy(wallObject);
+                }
+            }
+
+            segment.Objects.Clear();
+            segment.Colliders.Clear();
+            if (segment.IsGate && _gateCollider != null && !IsColliderOnIntactSegment(_gateCollider))
+            {
+                _gateCollider = null;
+            }
+
+            RebuildPerimeterColliderList();
+        }
+
+        private bool IsColliderOnIntactSegment(Collider collider)
+        {
+            for (int i = 0; i < _segmentList.Count; i++)
+            {
+                PerimeterSegment segment = _segmentList[i];
+                if (segment.Hp > 0f && segment.Colliders.Contains(collider))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private void RebuildPerimeterColliderList()
+        {
+            _perimeterColliders.Clear();
+            for (int i = 0; i < _segmentList.Count; i++)
+            {
+                PerimeterSegment segment = _segmentList[i];
+                for (int j = 0; j < segment.Colliders.Count; j++)
+                {
+                    Collider collider = segment.Colliders[j];
+                    if (collider != null)
+                    {
+                        _perimeterColliders.Add(collider);
+                    }
+                }
+            }
+        }
+
+        private void GetEdgeGeometry(
+            HexCoord coord,
+            int edgeIndex,
+            out Vector3 start,
+            out Vector3 end,
+            out Vector3 midpoint,
+            out Vector3 outward)
+        {
+            Vector3 center = gridManager.HexToWorld(coord);
+            float radius = gridManager.HexRadius;
+            float startAngle = edgeIndex * 60f * Mathf.Deg2Rad;
+            float endAngle = (edgeIndex + 1) * 60f * Mathf.Deg2Rad;
+            start = center + new Vector3(
+                Mathf.Cos(startAngle) * radius,
+                0f,
+                Mathf.Sin(startAngle) * radius);
+            end = center + new Vector3(
+                Mathf.Cos(endAngle) * radius,
+                0f,
+                Mathf.Sin(endAngle) * radius);
+            midpoint = (start + end) * 0.5f;
+            outward = midpoint - center;
+            outward.y = 0f;
+            if (outward.sqrMagnitude < 0.0001f)
+            {
+                outward = Vector3.forward;
+            }
+            else
+            {
+                outward.Normalize();
+            }
+        }
+
+        private Dictionary<WallEdgeKey, float> ReadSavedWallHp()
+        {
+            var savedHp = new Dictionary<WallEdgeKey, float>();
+            if (_gameState == null || _gameState.WallDamage == null)
+            {
+                return savedHp;
+            }
+
+            foreach (WallDamageEntry entry in _gameState.WallDamage)
+            {
+                if (entry.EdgeIndex < 0 || entry.EdgeIndex >= 6 || float.IsNaN(entry.Hp) || float.IsInfinity(entry.Hp))
+                {
+                    continue;
+                }
+
+                var key = new WallEdgeKey(entry.Hex, entry.EdgeIndex);
+                if (!savedHp.ContainsKey(key))
+                {
+                    savedHp.Add(key, Mathf.Max(0f, entry.Hp));
+                }
+            }
+
+            return savedHp;
+        }
+
+        private void WriteWallStateToGameState()
+        {
+            if (_gameState == null)
+            {
+                return;
+            }
+
+            _gameState.WallDamage.Clear();
+            for (int i = 0; i < _segmentList.Count; i++)
+            {
+                PerimeterSegment segment = _segmentList[i];
+                float maxHp = GetMaxHp(segment);
+                if (segment.Hp < maxHp - 0.0001f)
+                {
+                    _gameState.WallDamage.Add(new WallDamageEntry
+                    {
+                        Hex = segment.Key.Hex,
+                        EdgeIndex = segment.Key.EdgeIndex,
+                        Hp = Mathf.Max(0f, segment.Hp)
+                    });
+                }
+            }
+
+            _gameState.HasGate = _hasGate;
+            _gameState.GateHex = _hasGate ? _gateKey.Hex : default;
+            _gameState.GateEdgeIndex = _hasGate ? _gateKey.EdgeIndex : 0;
+        }
+
+        private void ClearWallStateInGameState()
+        {
+            _hasGate = false;
+            _gateKey = default;
+            if (_gameState == null)
+            {
+                return;
+            }
+
+            _gameState.WallDamage.Clear();
+            _gameState.HasGate = false;
+            _gameState.GateHex = default;
+            _gameState.GateEdgeIndex = 0;
+        }
+
+        private float GetMaxHp(PerimeterSegment segment)
+        {
+            return segment.IsGate ? gateMaxHp : wallMaxHp;
+        }
+
+        private static Vector3 ClosestPointOnSegmentXZ(Vector3 point, Vector3 start, Vector3 end)
+        {
+            float dx = end.x - start.x;
+            float dz = end.z - start.z;
+            float lengthSquared = dx * dx + dz * dz;
+            float t = 0f;
+            if (lengthSquared > 0.000001f)
+            {
+                t = Mathf.Clamp01(((point.x - start.x) * dx + (point.z - start.z) * dz) / lengthSquared);
+            }
+
+            return new Vector3(start.x + dx * t, point.y, start.z + dz * t);
+        }
+
+        private static float FlatDistanceXZ(Vector3 first, Vector3 second)
+        {
+            float dx = first.x - second.x;
+            float dz = first.z - second.z;
+            return Mathf.Sqrt(dx * dx + dz * dz);
         }
 
         private void ApplyGateCollisionFilters()
