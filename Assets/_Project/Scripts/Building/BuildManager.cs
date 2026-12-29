@@ -348,9 +348,17 @@ namespace Civilization.Building
                 return;
             }
 
+            if (Home == null || !playerMover.State.HasHome)
+            {
+                Debug.Log("A main Home is required before placing an NPC house.", this);
+                Civilization.UI.PlayerVitalsHud.ShowRefusedAction("Place Home first");
+                return;
+            }
+
             if (NpcHouseCount >= playerMover.State.ClanLevel)
             {
                 Debug.Log($"NPC house limit reached for clan level {playerMover.State.ClanLevel}.", this);
+                Civilization.UI.PlayerVitalsHud.ShowRefusedAction("House limit reached");
                 return;
             }
 
@@ -449,6 +457,7 @@ namespace Civilization.Building
             if (!playerGatherer.Inventory.Spend(cost))
             {
                 Debug.LogWarning($"Not enough Wood to build. Required: {amount}.", this);
+                Civilization.UI.PlayerVitalsHud.ShowRefusedAction("Not enough resources");
                 return false;
             }
 

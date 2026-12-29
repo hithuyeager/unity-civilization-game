@@ -71,3 +71,11 @@
 ## Compatibility
 
 Preserve existing gameplay behavior during refactoring except where the rules above explicitly define a change.
+
+## HUD polish
+
+- The existing HUD shows one objective line: Gather Wood, Place Home, Buy a second hex, Upgrade clan, Place an NPC house, Defeat the dragon, then Free play.
+- Objective progress is derived from inventory, `GameState`, owned hexes, NPC houses, clan level, and dragon defeat state so loaded saves show the correct objective.
+- Press `H` to toggle the on-screen help panel.
+- The HUD briefly shows refused-action feedback for insufficient resources, non-adjacent land, and the NPC house limit.
+- Defeating the dragon briefly shows a `VICTORY` message while leaving the game in free play.

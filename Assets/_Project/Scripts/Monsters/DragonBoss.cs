@@ -147,6 +147,7 @@ namespace Civilization.Monsters
                 }
 
                 Debug.Log("Dragon Boss defeated! Victory!", this);
+                Civilization.UI.PlayerVitalsHud.ShowVictory();
                 if (_saveManager != null)
                 {
                     _saveManager.SaveNow();

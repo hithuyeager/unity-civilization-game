@@ -185,6 +185,7 @@ namespace Civilization.World
             if (!IsAdjacentToOwnedHex(coord))
             {
                 Debug.Log($"Cannot purchase hex {coord}: it must be adjacent to owned land.", this);
+                Civilization.UI.PlayerVitalsHud.ShowRefusedAction("Land not adjacent");
                 return false;
             }
 
@@ -213,6 +214,7 @@ namespace Civilization.World
                     Debug.LogWarning(
                         $"Cannot purchase hex {coord}: requires {goldCost} Gold and {woodCost} Wood.",
                         this);
+                    Civilization.UI.PlayerVitalsHud.ShowRefusedAction("Not enough resources");
                     return false;
                 }
 

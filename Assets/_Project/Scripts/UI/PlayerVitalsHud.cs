@@ -1,5 +1,6 @@
 using Civilization.Core;
 using Civilization.Player;
+using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.InputSystem;
 
@@ -24,9 +25,16 @@ namespace Civilization.UI
         private float _maxHealth;
         private float _energy;
         private float _maxEnergy;
+        private bool _helpVisible;
+        private float _refusedMessageRemaining;
+        private string _refusedMessage = "";
+        private float _victoryMessageRemaining;
+
+        private static PlayerVitalsHud _instance;
 
         private void Awake()
         {
+            _instance = this;
             if (playerMover == null)
             {
                 playerMover = GetComponent<ThirdPersonLandMover>();
@@ -58,6 +66,10 @@ namespace Civilization.UI
 
         private void OnDestroy()
         {
+            if (_instance == this)
+            {
+                _instance = null;
+            }
             if (_state != null)
             {
                 _state.HealthChanged -= UpdateHealth;
@@ -65,11 +77,35 @@ namespace Civilization.UI
             }
         }
 
-#if UNITY_EDITOR
         private void Update()
         {
             Keyboard keyboard = Keyboard.current;
-            if (keyboard == null || _state == null)
+            if (keyboard == null)
+            {
+                return;
+            }
+
+            if (keyboard.hKey.wasPressedThisFrame)
+            {
+                _helpVisible = !_helpVisible;
+            }
+
+            if (_refusedMessageRemaining > 0f)
+            {
+                _refusedMessageRemaining -= Time.unscaledDeltaTime;
+                if (_refusedMessageRemaining <= 0f)
+                {
+                    _refusedMessage = "";
+                }
+            }
+
+            if (_victoryMessageRemaining > 0f)
+            {
+                _victoryMessageRemaining -= Time.unscaledDeltaTime;
+            }
+
+#if UNITY_EDITOR
+            if (_state == null)
             {
                 return;
             }
@@ -89,8 +125,35 @@ namespace Civilization.UI
                 _state.SetHealth(_state.MaxHealth);
                 _state.SetEnergy(_state.MaxEnergy);
             }
-        }
 #endif
+        }
+
+        /// <summary>
+        /// Shows a short HUD feedback message for a refused action.
+        /// </summary>
+        public static void ShowRefusedAction(string message)
+        {
+            if (_instance == null)
+            {
+                return;
+            }
+
+            _instance._refusedMessage = message;
+            _instance._refusedMessageRemaining = 3f;
+        }
+
+        /// <summary>
+        /// Shows the short victory message after the dragon is defeated.
+        /// </summary>
+        public static void ShowVictory()
+        {
+            if (_instance == null)
+            {
+                return;
+            }
+
+            _instance._victoryMessageRemaining = 5f;
+        }
 
         private void OnGUI()
         {
@@ -111,17 +174,7 @@ namespace Civilization.UI
 
             DrawBar(new Rect(20f, 20f, 260f, 24f), "Health", _health, _maxHealth, HealthColor);
             DrawBar(new Rect(20f, 50f, 260f, 24f), "Energy", _energy, _maxEnergy, EnergyColor);
-            if (_playerGatherer != null && _playerGatherer.Inventory != null)
-            {
-                GUI.Label(
-                    new Rect(20f, 80f, 260f, 22f),
-                    $"Berries (1): {_playerGatherer.Inventory.GetAmount(ItemIds.Berries)}",
-                    _readoutStyle);
-                GUI.Label(
-                    new Rect(20f, 104f, 260f, 22f),
-                    $"Healing Herb (2): {_playerGatherer.Inventory.GetAmount(ItemIds.HealingHerb)}",
-                    _readoutStyle);
-            }
+            DrawInventory();
 
             if (_state != null)
             {
@@ -130,9 +183,14 @@ namespace Civilization.UI
                     new Rect(20f, 128f, 260f, 22f),
                     $"Clan Level: {_state.ClanLevel}   Houses: {houseCount}/{_state.ClanLevel}",
                     _readoutStyle);
+
+                GUI.Label(
+                    new Rect(20f, 152f, 520f, 22f),
+                    $"Objective: {GetObjective()}",
+                    _readoutStyle);
             }
 
-            float homeStatusY = 154f;
+            float homeStatusY = 178f;
             if (playerMover.IsHomeTeleportCasting)
             {
                 GUI.Label(
@@ -150,8 +208,125 @@ namespace Civilization.UI
                     _readoutStyle);
             }
 #if UNITY_EDITOR
-            GUI.Label(new Rect(20f, 178f, 420f, 22f), "F1: damage Health   F2: drain Energy   F3: refill both", _readoutStyle);
+            GUI.Label(new Rect(20f, 202f, 420f, 22f), "F1: damage Health   F2: drain Energy   F3: refill both", _readoutStyle);
 #endif
+
+            if (_helpVisible)
+            {
+                Rect helpRect = new Rect(Screen.width - 330f, 20f, 310f, 280f);
+                GUI.Box(helpRect, "Controls (H to close)");
+                GUI.Label(new Rect(helpRect.x + 12f, helpRect.y + 32f, 286f, 220f),
+                    "B - Place Home\n" +
+                    "L - Buy hex at player position\n" +
+                    "U - Upgrade clan\n" +
+                    "N - Place NPC house\n" +
+                    "E - Gather a nearby node\n" +
+                    "1 - Use Berries\n" +
+                    "2 - Use Healing Herb\n" +
+                    "J - Attack monster\n" +
+                    "C - Defeat nearby monster\n" +
+                    "T - Teleport Home\n" +
+                    "F - Restore near Home",
+                    _readoutStyle);
+            }
+
+            if (_refusedMessageRemaining > 0f && !string.IsNullOrEmpty(_refusedMessage))
+            {
+                GUI.Label(
+                    new Rect(Screen.width * 0.5f - 170f, Screen.height - 70f, 340f, 28f),
+                    _refusedMessage,
+                    _readoutStyle);
+            }
+
+            if (_victoryMessageRemaining > 0f)
+            {
+                GUI.Label(
+                    new Rect(Screen.width * 0.5f - 170f, 20f, 340f, 34f),
+                    "VICTORY",
+                    _readoutStyle);
+            }
+        }
+
+        private void DrawInventory()
+        {
+            if (_playerGatherer == null ||
+                _playerGatherer.Inventory == null ||
+                _playerGatherer.ItemDefinitions == null)
+            {
+                return;
+            }
+
+            float startY = 226f;
+            float columnWidth = 150f;
+            int index = 0;
+            var shownIds = new System.Collections.Generic.HashSet<string>();
+            IReadOnlyList<ItemDefinition> definitions = _playerGatherer.ItemDefinitions;
+            for (int i = 0; i < definitions.Count; i++)
+            {
+                ItemDefinition definition = definitions[i];
+                if (definition == null ||
+                    string.IsNullOrEmpty(definition.Id) ||
+                    !shownIds.Add(definition.Id))
+                {
+                    continue;
+                }
+
+                string suffix = definition.Id == ItemIds.Berries
+                    ? " (1)"
+                    : definition.Id == ItemIds.HealingHerb
+                        ? " (2)"
+                        : "";
+                int column = index % 2;
+                int row = index / 2;
+                GUI.Label(
+                    new Rect(20f + column * columnWidth, startY + row * 22f, columnWidth - 4f, 22f),
+                    $"{definition.DisplayName}{suffix}: {_playerGatherer.Inventory.GetAmount(definition.Id)}",
+                    _readoutStyle);
+                index++;
+            }
+        }
+
+        private string GetObjective()
+        {
+            if (_playerGatherer == null || _playerGatherer.Inventory == null)
+            {
+                return "Gather Wood";
+            }
+
+            if (!_state.HasHome)
+            {
+                if (_playerGatherer.Inventory.GetAmount(ItemIds.Wood) < 10)
+                {
+                    return "Gather Wood";
+                }
+
+                return "Place Home";
+            }
+
+            if (_state.OwnedHexes.Count < 2)
+            {
+                return "Buy a second hex";
+            }
+
+            if (_state.ClanLevel < 2)
+            {
+                return "Upgrade clan";
+            }
+
+            int houseCount = buildManager != null
+                ? Mathf.Max(buildManager.NpcHouseCount, _state.NpcHousePositions.Count)
+                : _state.NpcHousePositions.Count;
+            if (houseCount == 0)
+            {
+                return "Place an NPC house";
+            }
+
+            if (!_state.DragonDefeated)
+            {
+                return "Defeat the dragon";
+            }
+
+            return "Free play";
         }
 
         private void DrawBar(Rect rect, string label, float value, float maximum, Color fillColor)
