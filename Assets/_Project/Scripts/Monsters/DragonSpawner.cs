@@ -33,6 +33,12 @@ namespace Civilization.Monsters
 
         private void Start()
         {
+            if (playerMover != null && playerMover.State.DragonDefeated)
+            {
+                RemoveExistingDragons();
+                return;
+            }
+
             if (gridManager == null)
             {
                 Debug.LogError("DragonSpawner requires a HexGridManager reference.", this);
@@ -42,6 +48,41 @@ namespace Civilization.Monsters
             if (playerTransform == null || playerMover == null)
             {
                 Debug.LogError("DragonSpawner requires the player's Transform and ThirdPersonLandMover.", this);
+                return;
+            }
+
+            if (FindAnyObjectByType<DragonBoss>() != null)
+            {
+                return;
+            }
+
+            SpawnDragon();
+        }
+
+        /// <summary>
+        /// Reconciles the active dragon with the persisted defeated state.
+        /// </summary>
+        public void RestoreDragonState(bool defeated)
+        {
+            if (playerMover == null)
+            {
+                Debug.LogError("DragonSpawner cannot restore dragon state without the player mover.", this);
+                return;
+            }
+
+            playerMover.State.DragonDefeated = defeated;
+            RemoveExistingDragons();
+            if (!defeated)
+            {
+                SpawnDragon();
+            }
+        }
+
+        private void SpawnDragon()
+        {
+            if (gridManager == null || playerTransform == null || playerMover == null)
+            {
+                Debug.LogError("DragonSpawner requires the grid and player references before spawning.", this);
                 return;
             }
 
@@ -60,6 +101,19 @@ namespace Civilization.Monsters
 
             DragonBoss boss = dragonObject.AddComponent<DragonBoss>();
             boss.Initialize(siteHex, position, playerMover);
+        }
+
+        private static void RemoveExistingDragons()
+        {
+            DragonBoss[] existingDragons = FindObjectsByType<DragonBoss>(FindObjectsInactive.Include);
+            foreach (DragonBoss existingDragon in existingDragons)
+            {
+                if (existingDragon != null)
+                {
+                    existingDragon.gameObject.SetActive(false);
+                    Destroy(existingDragon.gameObject);
+                }
+            }
         }
 
         private bool TryChooseSite(out HexCoord siteHex)

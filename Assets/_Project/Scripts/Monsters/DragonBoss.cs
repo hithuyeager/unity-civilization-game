@@ -1,4 +1,5 @@
 using System;
+using Civilization.Core;
 using Civilization.Player;
 using Civilization.World;
 using UnityEngine;
@@ -21,6 +22,8 @@ namespace Civilization.Monsters
 
         private PlayerState _playerState;
         private Transform _playerTransform;
+        private ThirdPersonLandMover _playerMover;
+        private GameSaveManager _saveManager;
         private float _attackTimer;
 
         public DragonData Data => data;
@@ -99,8 +102,11 @@ namespace Civilization.Monsters
                 IsDefeated = false,
                 Position = position
             };
+
             _playerTransform = playerMover.transform;
+            _playerMover = playerMover;
             _playerState = playerMover.State;
+            _saveManager = playerMover.GetComponent<GameSaveManager>();
             _attackTimer = 0f;
         }
 
@@ -125,6 +131,11 @@ namespace Civilization.Monsters
             if (data.CurrentHp <= 0f)
             {
                 data.IsDefeated = true;
+                if (_playerMover != null)
+                {
+                    _playerMover.State.DragonDefeated = true;
+                }
+
                 if (bossRenderer != null)
                 {
                     bossRenderer.enabled = false;
@@ -136,6 +147,14 @@ namespace Civilization.Monsters
                 }
 
                 Debug.Log("Dragon Boss defeated! Victory!", this);
+                if (_saveManager != null)
+                {
+                    _saveManager.SaveNow();
+                }
+                else
+                {
+                    Debug.LogError("Cannot save the dragon defeat without a GameSaveManager.", this);
+                }
             }
         }
     }

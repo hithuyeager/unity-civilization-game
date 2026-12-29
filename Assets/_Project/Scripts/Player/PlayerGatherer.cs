@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using Civilization.Core;
 using Civilization.World;
 using UnityEngine;
@@ -28,6 +29,11 @@ namespace Civilization.Player
         /// Gets the authoritative game state shared with the player mover.
         /// </summary>
         public GameState State => _playerMover != null ? _playerMover.State : null;
+
+        /// <summary>
+        /// Gets the item definitions configured for this player's inventory.
+        /// </summary>
+        public IReadOnlyList<ItemDefinition> ItemDefinitions => itemDefinitions;
 
         private void Awake()
         {

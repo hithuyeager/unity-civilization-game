@@ -16,6 +16,14 @@
 - Treat each purchase or construction cost as an all-or-nothing transaction: failure changes neither resources nor gameplay state; success deducts the full cost and then commits the state change.
 - Use `PlayerInventory.Spend` for multi-item costs so no resource is deducted unless the full cost is available.
 
+## Persistence
+
+- Persist the authoritative `GameState` as versioned JSON in `Application.persistentDataPath`; keep its inventory and owned-hex collections in serializable lists for `JsonUtility`.
+- Write to a temporary file in the save directory and replace the save atomically. Preserve corrupt or unsupported saves as adjacent backups before starting a new game.
+- Restore inventory, owned hexes, Home and player positions, and dragon-defeat state without charging resources or creating duplicate world objects.
+- Save after Home placement, land purchases, and dragon defeat, periodically during play, and when the application quits.
+- Keep save deletion as an Editor-only utility; do not add save controls to player-facing UI until requested.
+
 ## Territory and construction
 
 - At most one Home may exist in the game.

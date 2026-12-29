@@ -18,6 +18,8 @@ namespace Civilization.Player
         public List<InventoryStack> Inventory = new();
         public List<HexCoord> OwnedHexes = new();
         public Vector3 HomePosition;
+        public bool HasHome;
+        public bool DragonDefeated;
 
         public float Health = 100f;
         public float Energy = 100f;

@@ -27,6 +27,7 @@ namespace Civilization.Building
 
         private readonly List<BuildingData> _buildings = new();
         private readonly List<HomeBuilding> _homes = new();
+        private GameSaveManager _saveManager;
 
         /// <summary>
         /// Gets the data for all buildings placed by this manager.
@@ -35,6 +36,8 @@ namespace Civilization.Building
 
         private void Awake()
         {
+            _saveManager = GetComponent<GameSaveManager>();
+
             if (playerTransform == null)
             {
                 playerTransform = transform;
@@ -73,6 +76,11 @@ namespace Civilization.Building
             if (landPurchaseManager == null)
             {
                 Debug.LogError("BuildManager requires a LandPurchaseManager reference.", this);
+            }
+
+            if (_saveManager == null)
+            {
+                Debug.LogError("BuildManager requires a GameSaveManager reference.", this);
             }
 
             _homes.AddRange(FindObjectsByType<HomeBuilding>(FindObjectsInactive.Include));
@@ -137,11 +145,7 @@ namespace Civilization.Building
             Vector3 position = groundPosition + Vector3.up * 1.5f;
             Quaternion rotation = Quaternion.LookRotation(forward, Vector3.up);
 
-            GameObject homeObject = GameObject.CreatePrimitive(PrimitiveType.Cube);
-            homeObject.name = "Home";
-            homeObject.transform.SetPositionAndRotation(position, rotation);
-            homeObject.transform.localScale = new Vector3(4f, 3f, 4f);
-            homeObject.GetComponent<Renderer>().material.color = new Color(0.78f, 0.42f, 0.2f);
+            GameObject homeObject = CreateHomeObject(position, rotation);
 
             if (!landPurchaseManager.TryClaimHexForHome(homeHex, playerMover.State.OwnerId))
             {
@@ -158,7 +162,52 @@ namespace Civilization.Building
             HomeBuilding home = homeObject.AddComponent<HomeBuilding>();
             _homes.Add(home);
             playerMover.State.HomePosition = homeObject.transform.position;
+            playerMover.State.HasHome = true;
             AddBuildingData(BuildingType.Home, homeObject.transform);
+            _saveManager?.SaveNow();
+        }
+
+        /// <summary>
+        /// Recreates the saved Home without charging resources or claiming land again.
+        /// </summary>
+        public void RestoreHomeFromState(GameState gameState)
+        {
+            if (gameState == null)
+            {
+                throw new System.ArgumentNullException(nameof(gameState));
+            }
+
+            HomeBuilding[] existingHomes = FindObjectsByType<HomeBuilding>(FindObjectsInactive.Include);
+            foreach (HomeBuilding existingHome in existingHomes)
+            {
+                if (existingHome != null)
+                {
+                    existingHome.gameObject.SetActive(false);
+                    Destroy(existingHome.gameObject);
+                }
+            }
+
+            _homes.Clear();
+            _buildings.RemoveAll(building => building.Type == BuildingType.Home);
+            if (!gameState.HasHome)
+            {
+                return;
+            }
+
+            GameObject homeObject = CreateHomeObject(gameState.HomePosition, Quaternion.identity);
+            HomeBuilding home = homeObject.AddComponent<HomeBuilding>();
+            _homes.Add(home);
+            AddBuildingData(BuildingType.Home, homeObject.transform);
+        }
+
+        private static GameObject CreateHomeObject(Vector3 position, Quaternion rotation)
+        {
+            GameObject homeObject = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            homeObject.name = "Home";
+            homeObject.transform.SetPositionAndRotation(position, rotation);
+            homeObject.transform.localScale = new Vector3(4f, 3f, 4f);
+            homeObject.GetComponent<Renderer>().material.color = new Color(0.78f, 0.42f, 0.2f);
+            return homeObject;
         }
 
         /// <summary>

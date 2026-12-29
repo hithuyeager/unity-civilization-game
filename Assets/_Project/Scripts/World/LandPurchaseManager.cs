@@ -27,6 +27,7 @@ namespace Civilization.World
         private Collider _gateCollider;
         private NpcManager _npcManager;
         private GameState _gameState;
+        private GameSaveManager _saveManager;
         private bool _hasHome;
 
         private void OnValidate()
@@ -61,6 +62,7 @@ namespace Civilization.World
             }
 
             _npcManager = GetComponent<NpcManager>();
+            _saveManager = FindAnyObjectByType<GameSaveManager>();
             if (_npcManager != null)
             {
                 _npcManager.NpcSpawned += ApplyNpcGateCollision;
@@ -79,6 +81,11 @@ namespace Civilization.World
             if (playerTransform == null)
             {
                 Debug.LogError("LandPurchaseManager requires a player Transform reference.", this);
+            }
+
+            if (_saveManager == null)
+            {
+                Debug.LogError("LandPurchaseManager requires a GameSaveManager reference.", this);
             }
         }
 
@@ -117,7 +124,10 @@ namespace Civilization.World
             if (existingHome != null)
             {
                 _gameState.HomePosition = existingHome.transform.position;
+                _gameState.HasHome = true;
             }
+
+            _hasHome = _gameState.HasHome || existingHome != null;
         }
 
         private void Update()
@@ -220,6 +230,7 @@ namespace Civilization.World
             Debug.Log(
                 $"Purchased hex {coord} for owner {ownerId}. Total owned hexes: {CountOwnedHexes()}.",
                 this);
+            _saveManager?.SaveNow();
             return true;
         }
 
@@ -269,7 +280,72 @@ namespace Civilization.World
 
             RegisterOwnedHex(coord);
             _hasHome = true;
+            _gameState.HasHome = true;
             RebuildPerimeterWalls();
+            return true;
+        }
+
+        /// <summary>
+        /// Restores ownership and perimeter walls from saved state without charging resources.
+        /// </summary>
+        public bool RestoreFromState(GameState gameState)
+        {
+            if (gameState == null)
+            {
+                Debug.LogError("Cannot restore territory without a GameState.", this);
+                return false;
+            }
+
+            if (gridManager == null)
+            {
+                Debug.LogError("Cannot restore territory without a HexGridManager.", this);
+                return false;
+            }
+
+            gameState.EnsureInitialized();
+            foreach (HexCoord coord in gameState.OwnedHexes)
+            {
+                if (!gridManager.Tiles.ContainsKey(coord))
+                {
+                    Debug.LogError($"Cannot restore unknown owned hex {coord}.", this);
+                    return false;
+                }
+            }
+
+            if (gameState.HasHome)
+            {
+                HexCoord homeHex = gridManager.WorldToHex(gameState.HomePosition);
+                if (!gameState.OwnedHexes.Contains(homeHex))
+                {
+                    Debug.LogError("Cannot restore a Home on unowned land.", this);
+                    return false;
+                }
+            }
+
+            _gameState = gameState;
+            foreach (HexTileData tile in gridManager.Tiles.Values)
+            {
+                tile.IsOwned = false;
+                tile.OwnerId = 0;
+            }
+
+            foreach (HexCoord coord in gameState.OwnedHexes)
+            {
+                HexTileData tile = gridManager.Tiles[coord];
+                tile.IsOwned = true;
+                tile.OwnerId = gameState.OwnerId;
+            }
+
+            _hasHome = gameState.HasHome;
+            if (_hasHome)
+            {
+                RebuildPerimeterWalls();
+            }
+            else
+            {
+                ClearPerimeterWalls();
+            }
+
             return true;
         }
 
@@ -354,18 +430,7 @@ namespace Civilization.World
 
         private void RebuildPerimeterWalls()
         {
-            for (int i = transform.childCount - 1; i >= 0; i--)
-            {
-                Transform child = transform.GetChild(i);
-                if (child.name == "Territory Wall" || child.name == "Territory Gate")
-                {
-                    child.gameObject.SetActive(false);
-                    Destroy(child.gameObject);
-                }
-            }
-
-            _perimeterColliders.Clear();
-            _gateCollider = null;
+            ClearPerimeterWalls();
 
             bool gateBuilt = false;
             foreach (KeyValuePair<HexCoord, HexTileData> entry in gridManager.Tiles)
@@ -411,6 +476,22 @@ namespace Civilization.World
                     }
                 }
             }
+        }
+
+        private void ClearPerimeterWalls()
+        {
+            for (int i = transform.childCount - 1; i >= 0; i--)
+            {
+                Transform child = transform.GetChild(i);
+                if (child.name == "Territory Wall" || child.name == "Territory Gate")
+                {
+                    child.gameObject.SetActive(false);
+                    Destroy(child.gameObject);
+                }
+            }
+
+            _perimeterColliders.Clear();
+            _gateCollider = null;
         }
 
         private void BuildGateSegment(Vector3 start, Vector3 end)
