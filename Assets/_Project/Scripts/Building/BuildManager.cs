@@ -33,6 +33,11 @@ namespace Civilization.Building
         /// </summary>
         public IReadOnlyList<BuildingData> Buildings => _buildings;
 
+        /// <summary>
+        /// Gets the single Home managed by this player.
+        /// </summary>
+        public HomeBuilding Home => _homes.Count > 0 ? _homes[0] : null;
+
         private void Awake()
         {
             _saveManager = GetComponent<GameSaveManager>();

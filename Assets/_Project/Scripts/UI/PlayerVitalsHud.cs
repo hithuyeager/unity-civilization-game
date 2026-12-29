@@ -117,8 +117,26 @@ namespace Civilization.UI
                     $"Healing Herb (2): {_playerGatherer.Inventory.GetAmount(ItemIds.HealingHerb)}",
                     _readoutStyle);
             }
+
+            float homeStatusY = 130f;
+            if (playerMover.IsHomeTeleportCasting)
+            {
+                GUI.Label(
+                    new Rect(20f, homeStatusY, 420f, 22f),
+                    $"Teleporting home: {playerMover.HomeTeleportCastRemaining:0.0}s",
+                    _readoutStyle);
+                homeStatusY += 24f;
+            }
+
+            if (playerMover.IsNearHome)
+            {
+                GUI.Label(
+                    new Rect(20f, homeStatusY, 420f, 22f),
+                    "Press F near Home to restore Health and Energy",
+                    _readoutStyle);
+            }
 #if UNITY_EDITOR
-            GUI.Label(new Rect(20f, 130f, 360f, 22f), "F1: damage Health   F2: drain Energy   F3: refill both", _readoutStyle);
+            GUI.Label(new Rect(20f, 178f, 420f, 22f), "F1: damage Health   F2: drain Energy   F3: refill both", _readoutStyle);
 #endif
         }
 

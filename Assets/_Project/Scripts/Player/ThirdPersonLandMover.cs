@@ -12,6 +12,9 @@ namespace Civilization.Player
     [RequireComponent(typeof(CharacterController))]
     public class ThirdPersonLandMover : MonoBehaviour
     {
+        private const float HomeTeleportCastDuration = 5f;
+        private const float HomeInteractionRange = 3.5f;
+
         [SerializeField] private float moveSpeed = 7f;
         [SerializeField] private float sprintMultiplier = 1.45f;
         [SerializeField] private float turnSpeed = 12f;
@@ -25,11 +28,33 @@ namespace Civilization.Player
 
         private CharacterController _controller;
         private PlayerGatherer _playerGatherer;
+        private BuildManager _buildManager;
+        private GameSaveManager _saveManager;
+        private HomeBuilding _cachedHome;
+        private Collider _cachedHomeCollider;
         private Vector3 _initialStartPosition;
         private float _verticalVelocity;
+        private float _homeTeleportCastRemaining;
+        private float _lastObservedHealth;
         private bool _handlingDeath;
+        private bool _isNearHome;
 
         public GameState State => state;
+
+        /// <summary>
+        /// Gets whether the player is currently casting a Home teleport.
+        /// </summary>
+        public bool IsHomeTeleportCasting => _homeTeleportCastRemaining > 0f;
+
+        /// <summary>
+        /// Gets the remaining Home teleport cast time in seconds.
+        /// </summary>
+        public float HomeTeleportCastRemaining => Mathf.Max(0f, _homeTeleportCastRemaining);
+
+        /// <summary>
+        /// Gets whether the player is close enough to interact with the Home.
+        /// </summary>
+        public bool IsNearHome => _isNearHome;
 
         private void Awake()
         {
@@ -42,6 +67,9 @@ namespace Civilization.Player
             _initialStartPosition = transform.position;
             _controller = GetComponent<CharacterController>();
             _playerGatherer = GetComponent<PlayerGatherer>();
+            _buildManager = GetComponent<BuildManager>();
+            _saveManager = GetComponent<GameSaveManager>();
+            _lastObservedHealth = state.Health;
             if (cameraPivot == null && Camera.main != null)
             {
                 cameraPivot = Camera.main.transform;
@@ -60,10 +88,23 @@ namespace Civilization.Player
 
         private void Update()
         {
+            UpdateHomeProximity();
+
             Keyboard kb = Keyboard.current;
             if (kb == null)
             {
+                AdvanceHomeTeleportCast();
                 return;
+            }
+
+            if (kb.tKey.wasPressedThisFrame)
+            {
+                BeginHomeTeleport();
+            }
+
+            if (kb.fKey.wasPressedThisFrame && _isNearHome)
+            {
+                RestoreAtHome();
             }
 
             float horizontal = 0f;
@@ -98,6 +139,7 @@ namespace Civilization.Player
                 transform.rotation = Quaternion.Slerp(transform.rotation, targetRot, turnSpeed * Time.deltaTime);
             }
 
+            bool jumpedThisFrame = false;
             if (_controller.isGrounded)
             {
                 if (_verticalVelocity < 0f)
@@ -109,6 +151,7 @@ namespace Civilization.Player
                 {
                     _verticalVelocity = Mathf.Sqrt(jumpHeight * -2f * gravity);
                     state.SetEnergy(state.Energy - jumpEnergyCost);
+                    jumpedThisFrame = true;
                 }
             }
             else
@@ -131,20 +174,148 @@ namespace Civilization.Player
             _controller.Move(velocity * Time.deltaTime);
             state.Position = transform.position;
 
-            Vector3 actualDisplacement = transform.position - positionBeforeMove;
+            Vector3 movementDisplacement = transform.position - positionBeforeMove;
+            Vector3 actualDisplacement = movementDisplacement;
             actualDisplacement.y = 0f;
+            CancelHomeTeleportIfMoved(movementDisplacement, jumpedThisFrame);
+
             if (sprinting && actualDisplacement.sqrMagnitude > 0.0001f)
             {
                 state.SetEnergy(state.Energy - sprintEnergyDrainPerSecond * Time.deltaTime);
+            }
+
+            AdvanceHomeTeleportCast();
+        }
+
+        private void CancelHomeTeleportIfMoved(Vector3 movementDisplacement, bool jumpedThisFrame)
+        {
+            Vector3 horizontalDisplacement = movementDisplacement;
+            horizontalDisplacement.y = 0f;
+            if (IsHomeTeleportCasting &&
+                (horizontalDisplacement.sqrMagnitude > 0.0001f ||
+                 jumpedThisFrame ||
+                 (!_controller.isGrounded && Mathf.Abs(movementDisplacement.y) > 0.05f)))
+            {
+                CancelHomeTeleport();
             }
         }
 
         private void HandleHealthChanged(float currentHealth, float maximumHealth)
         {
+            if (currentHealth < _lastObservedHealth)
+            {
+                CancelHomeTeleport();
+            }
+
+            _lastObservedHealth = currentHealth;
             if (currentHealth <= 0f && !_handlingDeath)
             {
                 HandleDeath();
             }
+        }
+
+        private void UpdateHomeProximity()
+        {
+            HomeBuilding home = state.HasHome && _buildManager != null ? _buildManager.Home : null;
+            if (_cachedHome != home)
+            {
+                _cachedHome = home;
+                _cachedHomeCollider = home != null ? home.GetComponent<Collider>() : null;
+            }
+
+            _isNearHome = false;
+            if (_cachedHomeCollider == null)
+            {
+                return;
+            }
+
+            Vector3 closestPoint = _cachedHomeCollider.ClosestPoint(transform.position);
+            _isNearHome = (closestPoint - transform.position).sqrMagnitude <=
+                          HomeInteractionRange * HomeInteractionRange;
+        }
+
+        private void BeginHomeTeleport()
+        {
+            if (IsHomeTeleportCasting || !TryGetHomeRespawnPosition(out _))
+            {
+                return;
+            }
+
+            _homeTeleportCastRemaining = HomeTeleportCastDuration;
+        }
+
+        private void AdvanceHomeTeleportCast()
+        {
+            if (!IsHomeTeleportCasting)
+            {
+                return;
+            }
+
+            _homeTeleportCastRemaining = Mathf.Max(
+                0f,
+                _homeTeleportCastRemaining - Time.deltaTime);
+            if (_homeTeleportCastRemaining <= 0f)
+            {
+                CompleteHomeTeleport();
+            }
+        }
+
+        private void CompleteHomeTeleport()
+        {
+            if (!TryGetHomeRespawnPosition(out Vector3 homePosition))
+            {
+                CancelHomeTeleport();
+                return;
+            }
+
+            CancelHomeTeleport();
+            TeleportToPosition(homePosition);
+            _saveManager?.SaveNow();
+        }
+
+        private bool TryGetHomeRespawnPosition(out Vector3 position)
+        {
+            position = default;
+            HomeBuilding home = _buildManager != null ? _buildManager.Home : null;
+            return state.HasHome &&
+                   home != null &&
+                   home.TryGetRespawnPosition(_controller, out position);
+        }
+
+        private void CancelHomeTeleport()
+        {
+            _homeTeleportCastRemaining = 0f;
+        }
+
+        private void RestoreAtHome()
+        {
+            state.SetHealth(state.MaxHealth);
+            state.SetEnergy(state.MaxEnergy);
+            _saveManager?.SaveNow();
+        }
+
+        private void TeleportToPosition(Vector3 position)
+        {
+            bool controllerWasEnabled = _controller != null && _controller.enabled;
+            try
+            {
+                if (controllerWasEnabled)
+                {
+                    _controller.enabled = false;
+                }
+
+                transform.position = position;
+            }
+            finally
+            {
+                if (controllerWasEnabled)
+                {
+                    _controller.enabled = true;
+                }
+            }
+
+            _verticalVelocity = 0f;
+            state.Position = position;
         }
 
         private void HandleDeath()
@@ -152,40 +323,20 @@ namespace Civilization.Player
             _handlingDeath = true;
             try
             {
+                CancelHomeTeleport();
                 RemoveRawResourceLoss();
 
                 Vector3 respawnPosition = _initialStartPosition;
-                if (state.HasHome)
+                if (state.HasHome && TryGetHomeRespawnPosition(out Vector3 homeRespawnPosition))
                 {
-                    HomeBuilding home = FindAnyObjectByType<HomeBuilding>();
-                    if (home != null && home.TryGetRespawnPosition(_controller, out Vector3 homeRespawnPosition))
-                    {
-                        respawnPosition = homeRespawnPosition;
-                    }
+                    respawnPosition = homeRespawnPosition;
                 }
 
-                bool controllerWasEnabled = _controller != null && _controller.enabled;
-                if (controllerWasEnabled)
-                {
-                    _controller.enabled = false;
-                }
-
-                transform.position = respawnPosition;
-                if (controllerWasEnabled)
-                {
-                    _controller.enabled = true;
-                }
-
-                _verticalVelocity = 0f;
-                state.Position = respawnPosition;
+                TeleportToPosition(respawnPosition);
                 state.SetHealth(state.MaxHealth);
                 state.SetEnergy(state.MaxEnergy);
 
-                GameSaveManager saveManager = GetComponent<GameSaveManager>();
-                if (saveManager != null)
-                {
-                    saveManager.SaveNow();
-                }
+                _saveManager?.SaveNow();
             }
             finally
             {

@@ -24,6 +24,12 @@
 - Dragon attacks reduce Health. Reaching zero triggers one respawn at the Home position, or the initial start position when no Home exists; restore full Health/Energy and remove `floor(25%)` of each carried raw resource. Consumables are not lost.
 - Show Health and Energy bars with numeric values. In the Editor, `F1` damages Health, `F2` drains Energy, and `F3` refills both.
 
+## Home teleport and restore
+
+- Press `T` to begin a five-second Home teleport cast. No cast starts without an existing Home; the HUD shows the remaining time while casting.
+- Taking damage, moving, jumping, or dying cancels the cast and hides its countdown. On completion, teleport to the same grounded, obstacle-clear position used for Home respawn, then save.
+- Within `3.5` units of the Home, the HUD prompts the player to press `F`. This restores Health and Energy to their maximums and saves immediately.
+
 ## Food and medicine
 
 - Gather nodes with `E` within range: Berry bushes spawn in grassland and forest biomes; Healing Herb plants spawn in forests.
@@ -36,7 +42,7 @@
 - Persist the authoritative `GameState` as versioned JSON in `Application.persistentDataPath`; keep its inventory and owned-hex collections in serializable lists for `JsonUtility`.
 - Write to a temporary file in the save directory and replace the save atomically. Preserve corrupt or unsupported saves as adjacent backups before starting a new game.
 - Restore inventory, owned hexes, Home and player positions, Health/Energy, and dragon-defeat state without charging resources or creating duplicate world objects. Older saves without Health/Energy load with both at their maximum.
-- Save after Home placement, land purchases, and dragon defeat, periodically during play, and when the application quits.
+- Save after Home placement, land purchases, dragon defeat, Home teleport completion, and Home restore; also save periodically during play and when the application quits.
 - Keep save deletion as an Editor-only utility; do not add save controls to player-facing UI until requested.
 
 ## Territory and construction
