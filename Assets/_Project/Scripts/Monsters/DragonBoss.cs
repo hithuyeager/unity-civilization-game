@@ -20,7 +20,7 @@ namespace Civilization.Monsters
         [SerializeField] private Renderer bossRenderer;
         [SerializeField] private Collider bossCollider;
 
-        private PlayerState _playerState;
+        private GameState _playerState;
         private Transform _playerTransform;
         private ThirdPersonLandMover _playerMover;
         private GameSaveManager _saveManager;
@@ -75,9 +75,9 @@ namespace Civilization.Monsters
             if (_attackTimer >= AttackInterval)
             {
                 _attackTimer = 0f;
-                _playerState.Hunger = Mathf.Max(0f, _playerState.Hunger - data.AttackDamage);
+                _playerState.SetHealth(_playerState.Health - data.AttackDamage);
                 Debug.Log(
-                    $"Dragon attacked for {data.AttackDamage} damage. Player hunger: {_playerState.Hunger}.",
+                    $"Dragon attacked for {data.AttackDamage} damage. Player Health: {_playerState.Health}.",
                     this);
             }
         }

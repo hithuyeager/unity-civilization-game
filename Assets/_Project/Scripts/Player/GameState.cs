@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using Civilization.World;
 using UnityEngine;
+using UnityEngine.Serialization;
 
 namespace Civilization.Player
 {
@@ -21,9 +22,108 @@ namespace Civilization.Player
         public bool HasHome;
         public bool DragonDefeated;
 
-        public float Health = 100f;
-        public float Energy = 100f;
         public int Currency;
+
+        [FormerlySerializedAs("Health")]
+        [SerializeField] private float health = 100f;
+        [FormerlySerializedAs("Energy")]
+        [SerializeField] private float energy = 100f;
+        [SerializeField, Min(0.01f)] private float maxHealth = 100f;
+        [SerializeField, Min(0.01f)] private float maxEnergy = 100f;
+
+        /// <summary>
+        /// Raised when Health or its configured maximum changes.
+        /// </summary>
+        public event Action<float, float> HealthChanged;
+
+        /// <summary>
+        /// Raised when Energy or its configured maximum changes.
+        /// </summary>
+        public event Action<float, float> EnergyChanged;
+
+        /// <summary>
+        /// Gets the current Health.
+        /// </summary>
+        public float Health => health;
+
+        /// <summary>
+        /// Gets the maximum Health.
+        /// </summary>
+        public float MaxHealth => maxHealth;
+
+        /// <summary>
+        /// Gets the current Energy.
+        /// </summary>
+        public float Energy => energy;
+
+        /// <summary>
+        /// Gets the maximum Energy.
+        /// </summary>
+        public float MaxEnergy => maxEnergy;
+
+        /// <summary>
+        /// Sets Health, clamped between zero and its configured maximum.
+        /// </summary>
+        public void SetHealth(float value)
+        {
+            ValidateFinite(value, nameof(value));
+            float clamped = Mathf.Clamp(value, 0f, maxHealth);
+            if (health == clamped)
+            {
+                return;
+            }
+
+            health = clamped;
+            HealthChanged?.Invoke(health, maxHealth);
+        }
+
+        /// <summary>
+        /// Sets Energy, clamped between zero and its configured maximum.
+        /// </summary>
+        public void SetEnergy(float value)
+        {
+            ValidateFinite(value, nameof(value));
+            float clamped = Mathf.Clamp(value, 0f, maxEnergy);
+            if (energy == clamped)
+            {
+                return;
+            }
+
+            energy = clamped;
+            EnergyChanged?.Invoke(energy, maxEnergy);
+        }
+
+        /// <summary>
+        /// Configures the maximum Health and clamps the current value to it.
+        /// </summary>
+        public void SetMaxHealth(float value)
+        {
+            ValidateMaximum(value, nameof(value));
+            if (maxHealth == value)
+            {
+                return;
+            }
+
+            maxHealth = value;
+            health = Mathf.Clamp(health, 0f, maxHealth);
+            HealthChanged?.Invoke(health, maxHealth);
+        }
+
+        /// <summary>
+        /// Configures the maximum Energy and clamps the current value to it.
+        /// </summary>
+        public void SetMaxEnergy(float value)
+        {
+            ValidateMaximum(value, nameof(value));
+            if (maxEnergy == value)
+            {
+                return;
+            }
+
+            maxEnergy = value;
+            energy = Mathf.Clamp(energy, 0f, maxEnergy);
+            EnergyChanged?.Invoke(energy, maxEnergy);
+        }
 
         internal void EnsureInitialized()
         {
@@ -36,6 +136,45 @@ namespace Civilization.Player
             {
                 OwnedHexes = new List<HexCoord>();
             }
+
+            if (!IsValidMaximum(maxHealth))
+            {
+                maxHealth = 100f;
+            }
+
+            if (!IsValidMaximum(maxEnergy))
+            {
+                maxEnergy = 100f;
+            }
+
+            health = IsFinite(health) ? Mathf.Clamp(health, 0f, maxHealth) : maxHealth;
+            energy = IsFinite(energy) ? Mathf.Clamp(energy, 0f, maxEnergy) : maxEnergy;
+        }
+
+        private static void ValidateFinite(float value, string parameterName)
+        {
+            if (!IsFinite(value))
+            {
+                throw new ArgumentOutOfRangeException(parameterName, "Stat values must be finite.");
+            }
+        }
+
+        private static void ValidateMaximum(float value, string parameterName)
+        {
+            if (!IsValidMaximum(value))
+            {
+                throw new ArgumentOutOfRangeException(parameterName, "Stat maximums must be finite and greater than zero.");
+            }
+        }
+
+        private static bool IsValidMaximum(float value)
+        {
+            return IsFinite(value) && value > 0f;
+        }
+
+        private static bool IsFinite(float value)
+        {
+            return !float.IsNaN(value) && !float.IsInfinity(value);
         }
     }
 }

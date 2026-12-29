@@ -320,7 +320,7 @@ MonoBehaviour:
   m_Enabled: 1
   m_EditorHideFlags: 0
   m_Script: {fileID: 11500000, guid: cd73275cfae668948b1309e7156ae491, type: 3}
-  m_Name: 
+  m_Name:
   m_EditorClassIdentifier: Assembly-CSharp::Civilization.Player.SimpleFollowCamera
   target: {fileID: 354706926}
   offset: {x: 0, y: 5, z: -9}
@@ -346,6 +346,7 @@ GameObject:
   - component: {fileID: 354706931}
   - component: {fileID: 354706930}
   - component: {fileID: 354706932}
+  - component: {fileID: 354706933}
   m_Layer: 0
   m_Name: player
   m_TagString: Untagged
@@ -370,20 +371,22 @@ MonoBehaviour:
   turnSpeed: 12
   gravity: -20
   jumpHeight: 1.6
+  sprintEnergyDrainPerSecond: 10
+  jumpEnergyCost: 10
   cameraPivot: {fileID: 0}
   state:
     OwnerId: 0
     Position: {x: 0, y: 0, z: 0}
-    Hunger: 100
-    MaxHunger: 100
     Inventory: []
     OwnedHexes: []
     HomePosition: {x: 0, y: 0, z: 0}
     HasHome: 0
     DragonDefeated: 0
-    Health: 100
-    Energy: 100
     Currency: 0
+    health: 100
+    energy: 100
+    maxHealth: 100
+    maxEnergy: 100
 --- !u!143 &354706922
 CharacterController:
   m_ObjectHideFlags: 0
@@ -537,6 +540,7 @@ MonoBehaviour:
   playerMover: {fileID: 0}
   playerGatherer: {fileID: 0}
   npcManager: {fileID: 1486251850}
+  landPurchaseManager: {fileID: 0}
   placementDistance: 3
   freeBuildForTesting: 1
 --- !u!114 &354706929
@@ -593,6 +597,19 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 12c3253a631509946a0681f1be236b85, type: 3}
   m_Name: GameSaveManager
   m_EditorClassIdentifier: Assembly-CSharp::Civilization.Core.GameSaveManager
+--- !u!114 &354706933
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 354706920}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 41c0f4e798dc0804cbc317f04ea1978b, type: 3}
+  m_Name:
+  m_EditorClassIdentifier: Assembly-CSharp::Civilization.UI.PlayerVitalsHud
+  playerMover: {fileID: 0}
 --- !u!1 &410087039
 GameObject:
   m_ObjectHideFlags: 0

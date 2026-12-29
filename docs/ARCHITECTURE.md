@@ -16,11 +16,18 @@
 - Treat each purchase or construction cost as an all-or-nothing transaction: failure changes neither resources nor gameplay state; success deducts the full cost and then commits the state change.
 - Use `PlayerInventory.Spend` for multi-item costs so no resource is deducted unless the full cost is available.
 
+## Health and Energy
+
+- Store Health, Energy, and their configurable maximums (default `100`) in `GameState`; clamp changes to `0..maximum` and publish C# change events for HUD/presentation.
+- Scale walking speed by `baseSpeed * (0.70 + 0.30 * Energy / maxEnergy)`. Sprinting multiplies that speed and drains `10` Energy per second only while the player actually moves; each grounded jump costs `10` Energy. Walking and jumping remain available at zero Energy.
+- Dragon attacks reduce Health. Reaching zero triggers one respawn at the Home position, or the initial start position when no Home exists; restore full Health/Energy and remove `floor(25%)` of each carried raw resource.
+- Show Health and Energy bars with numeric values. In the Editor, `F1` damages Health, `F2` drains Energy, and `F3` refills both. No food or medicine mechanics are defined yet.
+
 ## Persistence
 
 - Persist the authoritative `GameState` as versioned JSON in `Application.persistentDataPath`; keep its inventory and owned-hex collections in serializable lists for `JsonUtility`.
 - Write to a temporary file in the save directory and replace the save atomically. Preserve corrupt or unsupported saves as adjacent backups before starting a new game.
-- Restore inventory, owned hexes, Home and player positions, and dragon-defeat state without charging resources or creating duplicate world objects.
+- Restore inventory, owned hexes, Home and player positions, Health/Energy, and dragon-defeat state without charging resources or creating duplicate world objects. Older saves without Health/Energy load with both at their maximum.
 - Save after Home placement, land purchases, and dragon defeat, periodically during play, and when the application quits.
 - Keep save deletion as an Editor-only utility; do not add save controls to player-facing UI until requested.
 

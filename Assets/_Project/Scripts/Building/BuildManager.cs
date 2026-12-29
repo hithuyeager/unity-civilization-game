@@ -13,7 +13,6 @@ namespace Civilization.Building
     /// </summary>
     public sealed class BuildManager : MonoBehaviour
     {
-        private const float HomeInteractionRange = 4f;
         private const int HomeWoodCost = 10;
         private const int NpcHouseWoodCost = 15;
 
@@ -107,11 +106,6 @@ namespace Civilization.Building
             if (keyboard.nKey.wasPressedThisFrame)
             {
                 PlaceNpcHouse();
-            }
-
-            if (keyboard.fKey.wasPressedThisFrame)
-            {
-                EatAtNearestHome();
             }
         }
 
@@ -309,31 +303,5 @@ namespace Civilization.Building
             });
         }
 
-        private void EatAtNearestHome()
-        {
-            HomeBuilding nearestHome = null;
-            float nearestDistanceSquared = HomeInteractionRange * HomeInteractionRange;
-
-            for (int i = 0; i < _homes.Count; i++)
-            {
-                HomeBuilding home = _homes[i];
-                if (home == null)
-                {
-                    continue;
-                }
-
-                float distanceSquared = (home.transform.position - playerTransform.position).sqrMagnitude;
-                if (distanceSquared <= nearestDistanceSquared)
-                {
-                    nearestDistanceSquared = distanceSquared;
-                    nearestHome = home;
-                }
-            }
-
-            if (nearestHome != null)
-            {
-                nearestHome.EatAtHome(playerMover.State);
-            }
-        }
     }
 }

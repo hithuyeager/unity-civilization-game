@@ -1,0 +1,132 @@
+using Civilization.Player;
+using UnityEngine;
+using UnityEngine.InputSystem;
+
+namespace Civilization.UI
+{
+    /// <summary>
+    /// Displays player Health and Energy and provides Editor-only stat test keys.
+    /// </summary>
+    public sealed class PlayerVitalsHud : MonoBehaviour
+    {
+        private static readonly Color HealthColor = new(0.78f, 0.18f, 0.16f);
+        private static readonly Color EnergyColor = new(0.18f, 0.52f, 0.82f);
+        private static readonly Color BarBackground = new(0.12f, 0.12f, 0.12f, 0.9f);
+
+        [SerializeField] private ThirdPersonLandMover playerMover;
+
+        private GameState _state;
+        private GUIStyle _readoutStyle;
+        private float _health;
+        private float _maxHealth;
+        private float _energy;
+        private float _maxEnergy;
+
+        private void Awake()
+        {
+            if (playerMover == null)
+            {
+                playerMover = GetComponent<ThirdPersonLandMover>();
+            }
+
+            if (playerMover == null)
+            {
+                Debug.LogError("PlayerVitalsHud requires a ThirdPersonLandMover reference.", this);
+                enabled = false;
+                return;
+            }
+
+            _state = playerMover.State;
+            _state.HealthChanged += UpdateHealth;
+            _state.EnergyChanged += UpdateEnergy;
+            UpdateHealth(_state.Health, _state.MaxHealth);
+            UpdateEnergy(_state.Energy, _state.MaxEnergy);
+        }
+
+        private void OnDestroy()
+        {
+            if (_state != null)
+            {
+                _state.HealthChanged -= UpdateHealth;
+                _state.EnergyChanged -= UpdateEnergy;
+            }
+        }
+
+#if UNITY_EDITOR
+        private void Update()
+        {
+            Keyboard keyboard = Keyboard.current;
+            if (keyboard == null || _state == null)
+            {
+                return;
+            }
+
+            if (keyboard.f1Key.wasPressedThisFrame)
+            {
+                _state.SetHealth(_state.Health - 25f);
+            }
+
+            if (keyboard.f2Key.wasPressedThisFrame)
+            {
+                _state.SetEnergy(_state.Energy - 25f);
+            }
+
+            if (keyboard.f3Key.wasPressedThisFrame)
+            {
+                _state.SetHealth(_state.MaxHealth);
+                _state.SetEnergy(_state.MaxEnergy);
+            }
+        }
+#endif
+
+        private void OnGUI()
+        {
+            if (_state == null)
+            {
+                return;
+            }
+
+            if (_readoutStyle == null)
+            {
+                _readoutStyle = new GUIStyle(GUI.skin.label)
+                {
+                    alignment = TextAnchor.MiddleLeft,
+                    fontSize = 14,
+                    normal = { textColor = Color.white }
+                };
+            }
+
+            DrawBar(new Rect(20f, 20f, 260f, 24f), "Health", _health, _maxHealth, HealthColor);
+            DrawBar(new Rect(20f, 50f, 260f, 24f), "Energy", _energy, _maxEnergy, EnergyColor);
+#if UNITY_EDITOR
+            GUI.Label(new Rect(20f, 80f, 360f, 22f), "F1: damage Health   F2: drain Energy   F3: refill both", _readoutStyle);
+#endif
+        }
+
+        private void DrawBar(Rect rect, string label, float value, float maximum, Color fillColor)
+        {
+            float ratio = maximum > 0f ? Mathf.Clamp01(value / maximum) : 0f;
+            Color previousColor = GUI.color;
+            GUI.color = BarBackground;
+            GUI.DrawTexture(rect, Texture2D.whiteTexture);
+
+            GUI.color = fillColor;
+            GUI.DrawTexture(new Rect(rect.x, rect.y, rect.width * ratio, rect.height), Texture2D.whiteTexture);
+            GUI.color = previousColor;
+
+            GUI.Label(rect, $"{label}: {value:0} / {maximum:0}", _readoutStyle);
+        }
+
+        private void UpdateHealth(float value, float maximum)
+        {
+            _health = _state != null ? _state.Health : value;
+            _maxHealth = _state != null ? _state.MaxHealth : maximum;
+        }
+
+        private void UpdateEnergy(float value, float maximum)
+        {
+            _energy = value;
+            _maxEnergy = maximum;
+        }
+    }
+}

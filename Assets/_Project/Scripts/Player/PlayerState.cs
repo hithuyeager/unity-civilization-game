@@ -11,7 +11,5 @@ namespace Civilization.Player
     {
         public ulong OwnerId;
         public Vector3 Position;
-        public float Hunger = 100f;
-        public float MaxHunger = 100f;
     }
 }

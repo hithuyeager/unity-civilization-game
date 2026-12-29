@@ -25,7 +25,24 @@ namespace Civilization.Core
         private sealed class SaveDocument
         {
             public int SchemaVersion;
-            public GameState State;
+            public SavedGameState State = new();
+        }
+
+        [Serializable]
+        private sealed class SavedGameState
+        {
+            public ulong OwnerId;
+            public Vector3 Position;
+            public float Health = 100f;
+            public float MaxHealth = 100f;
+            public float Energy = 100f;
+            public float MaxEnergy = 100f;
+            public List<InventoryStack> Inventory = new();
+            public List<HexCoord> OwnedHexes = new();
+            public Vector3 HomePosition;
+            public bool HasHome;
+            public bool DragonDefeated;
+            public int Currency;
         }
 
         private enum SaveReadResult
@@ -151,7 +168,7 @@ namespace Civilization.Core
                 json = JsonUtility.ToJson(new SaveDocument
                 {
                     SchemaVersion = CurrentSchemaVersion,
-                    State = state
+                    State = CreateSavedState(state)
                 }, true);
             }
             catch (ArgumentException exception)
@@ -271,10 +288,10 @@ namespace Civilization.Core
                 return SaveReadResult.Unavailable;
             }
 
-            SaveDocument document;
+            var document = new SaveDocument();
             try
             {
-                document = JsonUtility.FromJson<SaveDocument>(json);
+                JsonUtility.FromJsonOverwrite(json, document);
             }
             catch (ArgumentException exception)
             {
@@ -287,9 +304,9 @@ namespace Civilization.Core
                 return SaveReadResult.Invalid;
             }
 
-            if (document == null)
+            if (document.State == null)
             {
-                BackupInvalidSave("JSON did not contain a save document");
+                BackupInvalidSave("JSON did not contain a game state");
                 return SaveReadResult.Invalid;
             }
 
@@ -299,14 +316,63 @@ namespace Civilization.Core
                 return SaveReadResult.Invalid;
             }
 
-            if (!ValidateGameState(document.State))
+            if (!TryCreateGameState(document.State, out loadedState) || !ValidateGameState(loadedState))
             {
                 BackupInvalidSave("save data is missing required or valid GameState fields");
                 return SaveReadResult.Invalid;
             }
 
-            loadedState = document.State;
             return SaveReadResult.Loaded;
+        }
+
+        private static SavedGameState CreateSavedState(GameState state)
+        {
+            return new SavedGameState
+            {
+                OwnerId = state.OwnerId,
+                Position = state.Position,
+                Health = state.Health,
+                MaxHealth = state.MaxHealth,
+                Energy = state.Energy,
+                MaxEnergy = state.MaxEnergy,
+                Inventory = state.Inventory,
+                OwnedHexes = state.OwnedHexes,
+                HomePosition = state.HomePosition,
+                HasHome = state.HasHome,
+                DragonDefeated = state.DragonDefeated,
+                Currency = state.Currency
+            };
+        }
+
+        private static bool TryCreateGameState(SavedGameState savedState, out GameState state)
+        {
+            state = null;
+            if (savedState == null ||
+                !IsValidMaximum(savedState.MaxHealth) ||
+                !IsValidMaximum(savedState.MaxEnergy) ||
+                !IsFinite(savedState.Health) ||
+                !IsFinite(savedState.Energy))
+            {
+                return false;
+            }
+
+            state = new GameState
+            {
+                OwnerId = savedState.OwnerId,
+                Position = savedState.Position,
+                Inventory = savedState.Inventory,
+                OwnedHexes = savedState.OwnedHexes,
+                HomePosition = savedState.HomePosition,
+                HasHome = savedState.HasHome,
+                DragonDefeated = savedState.DragonDefeated,
+                Currency = savedState.Currency
+            };
+            state.EnsureInitialized();
+            state.SetMaxHealth(savedState.MaxHealth);
+            state.SetMaxEnergy(savedState.MaxEnergy);
+            state.SetHealth(savedState.Health);
+            state.SetEnergy(savedState.Energy);
+            return true;
         }
 
         private bool ValidateGameState(GameState state)
@@ -462,8 +528,6 @@ namespace Civilization.Core
             state.EnsureInitialized();
             state.OwnerId = loadedState.OwnerId;
             state.Position = loadedState.Position;
-            state.Hunger = loadedState.Hunger;
-            state.MaxHunger = loadedState.MaxHunger;
             state.Inventory.Clear();
             foreach (InventoryStack stack in loadedState.Inventory)
             {
@@ -479,9 +543,11 @@ namespace Civilization.Core
             state.HomePosition = loadedState.HomePosition;
             state.HasHome = loadedState.HasHome;
             state.DragonDefeated = loadedState.DragonDefeated;
-            state.Health = loadedState.Health;
-            state.Energy = loadedState.Energy;
             state.Currency = loadedState.Currency;
+            state.SetMaxHealth(loadedState.MaxHealth);
+            state.SetMaxEnergy(loadedState.MaxEnergy);
+            state.SetEnergy(loadedState.Energy);
+            state.SetHealth(loadedState.Health);
             _playerMover.transform.position = state.Position;
         }
 
@@ -492,12 +558,11 @@ namespace Civilization.Core
             state.Inventory.Clear();
             state.OwnedHexes.Clear();
             state.Position = _playerMover.transform.position;
-            state.Hunger = state.MaxHunger;
             state.HomePosition = Vector3.zero;
             state.HasHome = false;
             state.DragonDefeated = false;
-            state.Health = 100f;
-            state.Energy = 100f;
+            state.SetHealth(state.MaxHealth);
+            state.SetEnergy(state.MaxEnergy);
             state.Currency = 0;
         }
 
@@ -540,6 +605,11 @@ namespace Civilization.Core
         private static bool IsFinite(float value)
         {
             return !float.IsNaN(value) && !float.IsInfinity(value);
+        }
+
+        private static bool IsValidMaximum(float value)
+        {
+            return IsFinite(value) && value > 0f;
         }
 
         private static string GetPersistentSavePath()
