@@ -381,7 +381,8 @@ MonoBehaviour:
     OwnedHexes: []
     HomePosition: {x: 0, y: 0, z: 0}
     HasHome: 0
-    DragonDefeated: 0
+    CapturedBossIds: []
+    BossRespawns: []
     Currency: 0
     health: 100
     energy: 100
@@ -607,6 +608,7 @@ MonoBehaviour:
   m_Name:
   m_EditorClassIdentifier: Assembly-CSharp::Civilization.UI.PlayerVitalsHud
   playerMover: {fileID: 0}
+  bossSpawner: {fileID: 1486251852}
 --- !u!114 &354706934
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -1214,10 +1216,13 @@ MonoBehaviour:
   m_EditorHideFlags: 0
   m_Script: {fileID: 11500000, guid: 7fd87b771ea74b73928583c4394efc40, type: 3}
   m_Name: 
-  m_EditorClassIdentifier: Assembly-CSharp::Civilization.Monsters.DragonSpawner
+  m_EditorClassIdentifier: Assembly-CSharp::Civilization.Monsters.BossSpawner
   gridManager: {fileID: 1486251847}
   playerTransform: {fileID: 354706926}
   playerMover: {fileID: 354706921}
+  bosses:
+  - definition: {fileID: 11400000, guid: fd56ef49f23e4f41838ccb54d60832b1, type: 2}
+    prefab: {fileID: 100000, guid: db507b670d0f4cab919fa8e5e4dfc568, type: 3}
 --- !u!1 &1587210945
 GameObject:
   m_ObjectHideFlags: 0

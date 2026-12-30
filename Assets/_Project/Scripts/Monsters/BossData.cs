@@ -5,17 +5,16 @@ using UnityEngine;
 namespace Civilization.Monsters
 {
     /// <summary>
-    /// Pure dragon boss state stored independently of its visual representation.
+    /// Pure runtime boss state keyed by a stable boss ID and kept independent of its visual.
     /// </summary>
     [Serializable]
-    public class DragonData
+    public class BossData
     {
-        public string Id;
+        public string BossId;
         public HexCoord SiteHex;
         public float CurrentHp;
-        public float MaxHp;
-        public float AttackDamage;
-        public bool IsDefeated;
         public Vector3 Position;
+        public bool IsDefeated;
+        public bool IsCaptured;
     }
 }

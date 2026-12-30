@@ -9,8 +9,8 @@ namespace Civilization.Player
     /// </summary>
     public sealed class PlayerCombat : MonoBehaviour
     {
-        private const float DragonDamage = 25f;
-        private const float DragonInteractionRange = 6f;
+        private const float BossDamage = 25f;
+        private const float BossInteractionRange = 6f;
 
         [Header("Melee Combo")]
         [SerializeField, Min(0f)] private float firstHitDamage = 20f;
@@ -105,12 +105,12 @@ namespace Civilization.Player
             }
 
             WildMonster nearestMonster = FindNearestMonster(out float monsterDistanceSquared);
-            DragonBoss nearestDragon = FindNearestDragon(out float dragonDistanceSquared);
+            Boss nearestBoss = FindNearestBoss(out float bossDistanceSquared);
 
-            if (nearestDragon != null &&
-                (nearestMonster == null || dragonDistanceSquared < monsterDistanceSquared))
+            if (nearestBoss != null &&
+                (nearestMonster == null || bossDistanceSquared < monsterDistanceSquared))
             {
-                nearestDragon.TakeDamage(DragonDamage);
+                nearestBoss.TakeDamage(BossDamage);
                 return;
             }
 
@@ -172,15 +172,15 @@ namespace Civilization.Player
             return nearestMonster;
         }
 
-        private DragonBoss FindNearestDragon(out float nearestDistanceSquared)
+        private Boss FindNearestBoss(out float nearestDistanceSquared)
         {
             int hitCount = Physics.OverlapSphereNonAlloc(
                 transform.position,
-                DragonInteractionRange,
+                BossInteractionRange,
                 _overlapResults);
 
-            DragonBoss nearestDragon = null;
-            nearestDistanceSquared = DragonInteractionRange * DragonInteractionRange;
+            Boss nearestBoss = null;
+            nearestDistanceSquared = BossInteractionRange * BossInteractionRange;
 
             for (int i = 0; i < hitCount; i++)
             {
@@ -190,21 +190,21 @@ namespace Civilization.Player
                     continue;
                 }
 
-                DragonBoss dragon = hit.GetComponent<DragonBoss>();
-                if (dragon == null || dragon.Data == null || dragon.Data.IsDefeated)
+                Boss boss = hit.GetComponent<Boss>();
+                if (boss == null || !boss.IsAlive)
                 {
                     continue;
                 }
 
-                float distanceSquared = (dragon.transform.position - transform.position).sqrMagnitude;
+                float distanceSquared = (boss.transform.position - transform.position).sqrMagnitude;
                 if (distanceSquared <= nearestDistanceSquared)
                 {
                     nearestDistanceSquared = distanceSquared;
-                    nearestDragon = dragon;
+                    nearestBoss = boss;
                 }
             }
 
-            return nearestDragon;
+            return nearestBoss;
         }
     }
 }

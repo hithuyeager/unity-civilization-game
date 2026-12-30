@@ -7,7 +7,7 @@ using UnityEngine.InputSystem;
 namespace Civilization.Player
 {
     /// <summary>
-    /// Captures nearby weakened wild monsters using keyboard input.
+    /// Captures nearby weakened bosses or wild monsters using keyboard input.
     /// </summary>
     public sealed class PlayerMonsterInteractor : MonoBehaviour
     {
@@ -17,12 +17,16 @@ namespace Civilization.Player
         [SerializeField, Range(0f, 1f)] private float horseCaptureHpThreshold = 0.35f;
         [SerializeField, Range(0f, 1f)] private float horseCaptureSuccessChance = 0.7f;
 
+        [Header("Boss capture")]
+        [SerializeField, Min(0f)] private float bossInteractionRange = 6f;
+
         private readonly Collider[] _overlapResults = new Collider[32];
         private readonly MonsterBag _bag = new();
         private ThirdPersonLandMover _mover;
         private GameState _state;
         private BuildManager _buildManager;
         private GameSaveManager _saveManager;
+        private BossSpawner _bossSpawner;
 
         /// <summary>
         /// Gets the captured monster bag.
@@ -44,6 +48,8 @@ namespace Civilization.Player
             {
                 _saveManager = FindAnyObjectByType<GameSaveManager>();
             }
+
+            _bossSpawner = FindAnyObjectByType<BossSpawner>();
         }
 
         private void Update()
@@ -56,33 +62,108 @@ namespace Civilization.Player
 
             if (keyboard.cKey.wasPressedThisFrame)
             {
-                CaptureNearestMonster();
+                CaptureNearestTarget();
             }
         }
 
-        private void CaptureNearestMonster()
+        private void CaptureNearestTarget()
         {
-            WildMonster nearestMonster = FindNearestMonster(out _);
-            if (nearestMonster == null || nearestMonster.IsDead)
+            WildMonster nearestWild = FindNearestWildMonster(
+                out float nearestWildDistanceSquared,
+                out WildMonster capturableWild,
+                out float capturableWildDistanceSquared);
+            Boss nearestBoss = FindNearestBoss(
+                out float nearestBossDistanceSquared,
+                out Boss capturableBoss,
+                out float capturableBossDistanceSquared);
+
+            if (capturableBoss != null &&
+                (capturableWild == null || capturableBossDistanceSquared < capturableWildDistanceSquared))
+            {
+                _bossSpawner.TryCaptureBoss(capturableBoss);
+                return;
+            }
+
+            if (capturableWild != null)
+            {
+                CaptureWildMonster(capturableWild);
+                return;
+            }
+
+            if (nearestBoss != null &&
+                (nearestWild == null || nearestBossDistanceSquared < nearestWildDistanceSquared))
+            {
+                ShowBossCaptureRefusal(nearestBoss);
+                return;
+            }
+
+            if (nearestWild == null)
             {
                 return;
             }
 
-            if (nearestMonster.Data != null && nearestMonster.Data.Species == MonsterSpecies.Horse)
+            if (nearestWild.Data != null && nearestWild.Data.Species == MonsterSpecies.Horse)
             {
-                CaptureHorse(nearestMonster);
+                CaptureHorse(nearestWild);
                 return;
             }
 
-            if (!nearestMonster.TryCapture())
+            Debug.Log("Monster is not weakened enough to capture.", this);
+        }
+
+        private void CaptureWildMonster(WildMonster monster)
+        {
+            if (!monster.TryCapture())
             {
                 Debug.Log("Monster is not weakened enough to capture.", this);
                 return;
             }
 
-            _bag.AddMonster(nearestMonster.Data);
-            Destroy(nearestMonster.gameObject);
+            _bag.AddMonster(monster.Data);
+            Destroy(monster.gameObject);
             _bag.LogBag();
+        }
+
+        private void ShowBossCaptureRefusal(Boss boss)
+        {
+            BossDefinition definition = boss.Definition;
+            string displayName = string.IsNullOrWhiteSpace(definition.DisplayName)
+                ? definition.Id
+                : definition.DisplayName;
+            float threshold = Mathf.Clamp01(definition.CaptureThreshold);
+            Civilization.UI.PlayerVitalsHud.ShowRefusedAction(
+                $"Weaken the {displayName} below {threshold * 100f:0.#}% HP first");
+        }
+
+        private bool CanCaptureWildMonster(WildMonster monster)
+        {
+            if (monster == null || monster.Data == null || monster.IsCaptured || monster.IsDead)
+            {
+                return false;
+            }
+
+            if (monster.Data.Species != MonsterSpecies.Horse)
+            {
+                return monster.CanCapture();
+            }
+
+            if (_state == null || _buildManager == null)
+            {
+                return false;
+            }
+
+            _state.EnsureInitialized();
+            if (!_state.HasStable || _state.OwnedHorses.Count >= _buildManager.HorseLimit)
+            {
+                return false;
+            }
+
+            return monster.IsHorseCapturable(Mathf.Clamp01(horseCaptureHpThreshold));
+        }
+
+        private bool CanCaptureBoss(Boss boss)
+        {
+            return _bossSpawner != null && _bossSpawner.CanCaptureBoss(boss);
         }
 
         private void CaptureHorse(WildMonster horse)
@@ -139,7 +220,10 @@ namespace Civilization.Player
             Destroy(horse.gameObject);
         }
 
-        private WildMonster FindNearestMonster(out float nearestDistanceSquared)
+        private WildMonster FindNearestWildMonster(
+            out float nearestDistanceSquared,
+            out WildMonster nearestCapturable,
+            out float capturableDistanceSquared)
         {
             int hitCount = Physics.OverlapSphereNonAlloc(
                 transform.position,
@@ -147,7 +231,10 @@ namespace Civilization.Player
                 _overlapResults);
 
             WildMonster nearestMonster = null;
-            nearestDistanceSquared = InteractionRange * InteractionRange;
+            float maxDistanceSquared = InteractionRange * InteractionRange;
+            nearestDistanceSquared = maxDistanceSquared;
+            nearestCapturable = null;
+            capturableDistanceSquared = maxDistanceSquared;
 
             for (int i = 0; i < hitCount; i++)
             {
@@ -164,14 +251,78 @@ namespace Civilization.Player
                 }
 
                 float distanceSquared = (monster.transform.position - transform.position).sqrMagnitude;
+                if (distanceSquared > maxDistanceSquared)
+                {
+                    continue;
+                }
+
                 if (distanceSquared <= nearestDistanceSquared)
                 {
                     nearestDistanceSquared = distanceSquared;
                     nearestMonster = monster;
                 }
+
+                if (distanceSquared <= capturableDistanceSquared && CanCaptureWildMonster(monster))
+                {
+                    capturableDistanceSquared = distanceSquared;
+                    nearestCapturable = monster;
+                }
             }
 
             return nearestMonster;
+        }
+
+        private Boss FindNearestBoss(
+            out float nearestDistanceSquared,
+            out Boss nearestCapturable,
+            out float capturableDistanceSquared)
+        {
+            float range = Mathf.Max(0f, bossInteractionRange);
+            int hitCount = Physics.OverlapSphereNonAlloc(
+                transform.position,
+                range,
+                _overlapResults);
+
+            Boss nearestBoss = null;
+            float maxDistanceSquared = range * range;
+            nearestDistanceSquared = maxDistanceSquared;
+            nearestCapturable = null;
+            capturableDistanceSquared = maxDistanceSquared;
+
+            for (int i = 0; i < hitCount; i++)
+            {
+                Collider hit = _overlapResults[i];
+                if (hit == null)
+                {
+                    continue;
+                }
+
+                Boss boss = hit.GetComponent<Boss>();
+                if (boss == null || !boss.IsAlive)
+                {
+                    continue;
+                }
+
+                float distanceSquared = (boss.transform.position - transform.position).sqrMagnitude;
+                if (distanceSquared > maxDistanceSquared)
+                {
+                    continue;
+                }
+
+                if (distanceSquared <= nearestDistanceSquared)
+                {
+                    nearestDistanceSquared = distanceSquared;
+                    nearestBoss = boss;
+                }
+
+                if (distanceSquared <= capturableDistanceSquared && CanCaptureBoss(boss))
+                {
+                    capturableDistanceSquared = distanceSquared;
+                    nearestCapturable = boss;
+                }
+            }
+
+            return nearestBoss;
         }
     }
 }

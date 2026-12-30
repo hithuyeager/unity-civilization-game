@@ -330,12 +330,23 @@ namespace Civilization.Monsters
         }
 
         /// <summary>
+        /// Gets whether this monster's HP is at or below the weakened capture threshold.
+        /// </summary>
+        public bool CanCapture()
+        {
+            return data != null &&
+                   !data.IsCaptured &&
+                   !_isDead &&
+                   data.MaxHp > 0f &&
+                   (double)data.CurrentHp / data.MaxHp <= (double)CaptureThreshold;
+        }
+
+        /// <summary>
         /// Captures this monster if its HP is at or below the weakened threshold.
         /// </summary>
         public bool TryCapture()
         {
-            if (data == null || data.IsCaptured || _isDead ||
-                (double)data.CurrentHp / data.MaxHp > (double)CaptureThreshold)
+            if (!CanCapture())
             {
                 return false;
             }

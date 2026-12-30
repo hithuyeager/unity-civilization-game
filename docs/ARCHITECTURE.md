@@ -21,7 +21,7 @@
 
 - Store Health, Energy, and their configurable maximums (default `100`) in `GameState`; clamp changes to `0..maximum` and publish C# change events for HUD/presentation.
 - Scale walking speed by `baseSpeed * (0.70 + 0.30 * Energy / maxEnergy)`. Sprinting multiplies that speed and drains `10` Energy per second only while the player actually moves; each grounded jump costs `10` Energy. Walking and jumping remain available at zero Energy.
-- Dragon attacks reduce Health. Reaching zero triggers one respawn at the Home position, or the initial start position when no Home exists; restore full Health/Energy and remove `floor(25%)` of each carried raw resource. Consumables are not lost.
+- Boss attacks reduce Health. Reaching zero triggers one respawn at the Home position, or the initial start position when no Home exists; restore full Health/Energy and remove `floor(25%)` of each carried raw resource. Consumables are not lost.
 - Show Health and Energy bars with numeric values. In the Editor, `F1` damages Health, `F2` drains Energy, and `F3` refills both.
 
 ## Home teleport and restore
@@ -55,12 +55,21 @@
 - Captured horses are stored only in `GameState.OwnedHorses` with unique IDs and appear as passive visuals at the stable. They cannot be attacked, captured, ridden, or transformed, and are not added to `MonsterBag`.
 - Each lost wild horse (killed or failed capture) respawns in Forest after the editable delay (default `60` seconds). Successful captures do not respawn.
 
+## Bosses
+
+- Define bosses with `BossDefinition` assets under `Assets/_Project/Data/Bosses`: stable unique ID, display name, maximum HP, attack damage, capture threshold, and respawn delay. `BossSpawner` binds each definition to a visual prefab, so adding a boss requires only data and visuals.
+- The Dragon is the `dragon` boss definition with `200` HP, `15` damage, a `0.35` capture threshold, and a `600`-second respawn delay. Boss attacks keep the existing range and interval, and player melee deals `25` damage to bosses.
+- Press `C` near a living boss to capture it when `0 < CurrentHp / MaxHp` is strictly below its configured capture threshold. Boss captures always succeed and consume no item. Target selection prefers the nearest target that can actually be captured, so an ineligible boss never blocks a wild-monster or horse capture.
+- Capturing a boss records one entry per boss ID in `GameState.CapturedBossIds`; captured bosses never respawn. Defeating a boss without capturing it removes it temporarily and shows `"<Boss name> defeated, it will return"`. It respawns after its configured play-time delay; remaining delays persist per boss ID in `GameState.BossRespawns` and only count down while playing.
+- Capturing a boss shows victory using the boss's display name from its definition. Bosses are not added to `MonsterBag`, and no boss abilities or fusion are included yet.
+
 ## Persistence
 
 - Persist the authoritative `GameState` as versioned JSON in `Application.persistentDataPath`; keep its inventory and owned-hex collections in serializable lists for `JsonUtility`.
 - Write to a temporary file in the save directory and replace the save atomically. Preserve corrupt or unsupported saves as adjacent backups before starting a new game.
-- Restore inventory, owned hexes, Home and player positions, Health/Energy, and dragon-defeat state without charging resources or creating duplicate world objects. Older saves without Health/Energy load with both at their maximum.
-- Save after Home placement, land purchases, dragon defeat, Home teleport completion, and Home restore; also save periodically during play and when the application quits.
+- Restore inventory, owned hexes, Home and player positions, Health/Energy, captured boss IDs, and pending boss respawn delays without charging resources or creating duplicate world objects. Older saves without Health/Energy load with both at their maximum.
+- Older saves containing the retired `DragonDefeated` boolean load normally, ignore that field, and make an uncaptured Dragon available again because `CapturedBossIds` is empty.
+- Save after Home placement, land purchases, boss capture, boss defeat, Home teleport completion, and Home restore; also save periodically during play and when the application quits.
 - Keep save deletion as an Editor-only utility; do not add save controls to player-facing UI until requested.
 - Older saves containing retired Dog raid fields remain valid; loaders ignore those fields.
 - Saves store `HasStable`, `StablePosition`, and the serializable `OwnedHorses` records (`MonsterData` public fields with unique IDs). Older saves without these fields load with no stable and no horses.
@@ -103,7 +112,7 @@ Preserve existing gameplay behavior during refactoring except where the rules ab
 ## HUD polish
 
 - The existing HUD shows one objective line: Gather Wood, Place Home, Buy a second hex, Upgrade clan, Place an NPC house, Defeat the dragon, then Free play.
-- Objective progress is derived from inventory, `GameState`, owned hexes, NPC houses, clan level, and dragon defeat state so loaded saves show the correct objective.
-- Press `H` to toggle the on-screen help panel.
-- The HUD shows owned horses against the current limit (including over-limit loaded saves) and briefly shows refused-action feedback for insufficient resources, non-adjacent land, NPC house limits, missing stables, horse limits, and ineligible horse capture.
-- Defeating the dragon briefly shows a `VICTORY` message while leaving the game in free play.
+- Objective progress is derived from inventory, `GameState`, owned hexes, NPC houses, clan level, and captured Dragon state so loaded saves show the correct objective.
+- Press `H` to toggle the on-screen help panel and `I` to toggle a simple inventory panel showing item counts and a `Bosses` section listing captured boss names.
+- The HUD shows owned horses against the current limit (including over-limit loaded saves) and briefly shows refused-action feedback for insufficient resources, non-adjacent land, NPC house limits, missing stables, horse limits, ineligible horse capture, and ineligible boss capture.
+- Capturing a boss briefly shows a `VICTORY` message using its definition name while leaving the game in free play. Killing a boss without capturing it shows that it will return instead of victory.

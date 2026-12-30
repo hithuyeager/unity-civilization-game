@@ -45,7 +45,8 @@ namespace Civilization.Core
             public bool HasStable;
             public Vector3 StablePosition;
             public List<MonsterData> OwnedHorses = new();
-            public bool DragonDefeated;
+            public List<string> CapturedBossIds = new();
+            public List<BossRespawnEntry> BossRespawns = new();
             public int Currency;
             public int ClanLevel = 1;
             public List<Vector3> NpcHousePositions = new();
@@ -68,7 +69,7 @@ namespace Civilization.Core
         private HexGridManager _gridManager;
         private BuildManager _buildManager;
         private LandPurchaseManager _landPurchaseManager;
-        private DragonSpawner _dragonSpawner;
+        private BossSpawner _bossSpawner;
         private GameState _pendingState;
         private int _pendingSchemaVersion;
         private float _autosaveTimer;
@@ -240,7 +241,7 @@ namespace Civilization.Core
             _gridManager = FindAnyObjectByType<HexGridManager>();
             _buildManager = _playerMover.GetComponent<BuildManager>();
             _landPurchaseManager = FindAnyObjectByType<LandPurchaseManager>();
-            _dragonSpawner = FindAnyObjectByType<DragonSpawner>();
+            _bossSpawner = FindAnyObjectByType<BossSpawner>();
 
             if (_gridManager == null)
             {
@@ -257,15 +258,15 @@ namespace Civilization.Core
                 Debug.LogError("GameSaveManager requires a LandPurchaseManager in the scene.", this);
             }
 
-            if (_dragonSpawner == null)
+            if (_bossSpawner == null)
             {
-                Debug.LogError("GameSaveManager requires a DragonSpawner in the scene.", this);
+                Debug.LogError("GameSaveManager requires a BossSpawner in the scene.", this);
             }
 
             return _gridManager != null &&
                    _buildManager != null &&
                    _landPurchaseManager != null &&
-                   _dragonSpawner != null;
+                   _bossSpawner != null;
         }
 
         private SaveReadResult ReadSave(out GameState loadedState, out int schemaVersion)
@@ -367,7 +368,10 @@ namespace Civilization.Core
                 HasStable = state.HasStable,
                 StablePosition = state.StablePosition,
                 OwnedHorses = CloneOwnedHorses(state.OwnedHorses),
-                DragonDefeated = state.DragonDefeated,
+                CapturedBossIds = state.CapturedBossIds != null
+                    ? new List<string>(state.CapturedBossIds)
+                    : new List<string>(),
+                BossRespawns = CloneBossRespawns(state.BossRespawns),
                 Currency = state.Currency,
                 ClanLevel = Mathf.Clamp(state.ClanLevel, 1, 3),
                 NpcHousePositions = state.NpcHousePositions != null
@@ -405,7 +409,10 @@ namespace Civilization.Core
                 HasStable = savedState.HasStable,
                 StablePosition = savedState.StablePosition,
                 OwnedHorses = CloneOwnedHorses(savedState.OwnedHorses),
-                DragonDefeated = savedState.DragonDefeated,
+                CapturedBossIds = savedState.CapturedBossIds != null
+                    ? new List<string>(savedState.CapturedBossIds)
+                    : new List<string>(),
+                BossRespawns = CloneBossRespawns(savedState.BossRespawns),
                 Currency = savedState.Currency,
                 ClanLevel = savedState.ClanLevel >= 1 ? Mathf.Clamp(savedState.ClanLevel, 1, 3) : 1,
                 NpcHousePositions = savedState.NpcHousePositions != null
@@ -433,6 +440,8 @@ namespace Civilization.Core
                 state.OwnedHexes == null ||
                 state.NpcHousePositions == null ||
                 state.OwnedHorses == null ||
+                state.CapturedBossIds == null ||
+                state.BossRespawns == null ||
                 state.WallDamage == null ||
                 !IsFinite(state.Position) ||
                 !IsFinite(state.HomePosition))
@@ -483,6 +492,29 @@ namespace Civilization.Core
                     horse.CurrentHp <= 0f ||
                     horse.CurrentHp > horse.MaxHp ||
                     !IsFinite(horse.Position))
+                {
+                    return false;
+                }
+            }
+
+            var uniqueCapturedBossIds = new HashSet<string>(StringComparer.Ordinal);
+            foreach (string bossId in state.CapturedBossIds)
+            {
+                if (string.IsNullOrWhiteSpace(bossId) || !uniqueCapturedBossIds.Add(bossId))
+                {
+                    return false;
+                }
+            }
+
+            var uniqueRespawningBossIds = new HashSet<string>(StringComparer.Ordinal);
+            foreach (BossRespawnEntry entry in state.BossRespawns)
+            {
+                if (entry == null ||
+                    string.IsNullOrWhiteSpace(entry.BossId) ||
+                    uniqueCapturedBossIds.Contains(entry.BossId) ||
+                    !uniqueRespawningBossIds.Add(entry.BossId) ||
+                    !IsFinite(entry.RemainingSeconds) ||
+                    entry.RemainingSeconds < 0f)
                 {
                     return false;
                 }
@@ -699,7 +731,10 @@ namespace Civilization.Core
             state.StablePosition = loadedState.StablePosition;
             state.OwnedHorses.Clear();
             state.OwnedHorses.AddRange(CloneOwnedHorses(loadedState.OwnedHorses));
-            state.DragonDefeated = loadedState.DragonDefeated;
+            state.CapturedBossIds.Clear();
+            state.CapturedBossIds.AddRange(loadedState.CapturedBossIds);
+            state.BossRespawns.Clear();
+            state.BossRespawns.AddRange(CloneBossRespawns(loadedState.BossRespawns));
             state.Currency = loadedState.Currency;
             state.ClanLevel = Mathf.Clamp(loadedState.ClanLevel, 1, 3);
             state.NpcHousePositions.Clear();
@@ -728,7 +763,8 @@ namespace Civilization.Core
             state.HasStable = false;
             state.StablePosition = Vector3.zero;
             state.OwnedHorses.Clear();
-            state.DragonDefeated = false;
+            state.CapturedBossIds.Clear();
+            state.BossRespawns.Clear();
             state.SetHealth(state.MaxHealth);
             state.SetEnergy(state.MaxEnergy);
             state.Currency = 0;
@@ -752,7 +788,7 @@ namespace Civilization.Core
             _buildManager.RestoreHomeFromState(state);
             _buildManager.RestoreNpcHousesFromState(state);
             _buildManager.RestoreStableFromState(state);
-            _dragonSpawner.RestoreDragonState(state.DragonDefeated);
+            _bossSpawner.RestoreBossState(state);
         }
 
         private void ResetWorld()
@@ -772,7 +808,34 @@ namespace Civilization.Core
             _buildManager.RestoreHomeFromState(state);
             _buildManager.RestoreNpcHousesFromState(state);
             _buildManager.RestoreStableFromState(state);
-            _dragonSpawner.RestoreDragonState(false);
+            _bossSpawner.RestoreBossState(state);
+        }
+
+        private static List<BossRespawnEntry> CloneBossRespawns(List<BossRespawnEntry> respawns)
+        {
+            var copy = new List<BossRespawnEntry>();
+            if (respawns == null)
+            {
+                return copy;
+            }
+
+            for (int i = 0; i < respawns.Count; i++)
+            {
+                BossRespawnEntry entry = respawns[i];
+                if (entry == null)
+                {
+                    copy.Add(null);
+                    continue;
+                }
+
+                copy.Add(new BossRespawnEntry
+                {
+                    BossId = entry.BossId,
+                    RemainingSeconds = entry.RemainingSeconds
+                });
+            }
+
+            return copy;
         }
 
         private static List<MonsterData> CloneOwnedHorses(List<MonsterData> horses)

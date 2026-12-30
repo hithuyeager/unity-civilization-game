@@ -1,4 +1,5 @@
 using Civilization.Core;
+using Civilization.Monsters;
 using Civilization.Player;
 using Civilization.World;
 using System.Collections.Generic;
@@ -18,6 +19,7 @@ namespace Civilization.UI
 
         [SerializeField] private ThirdPersonLandMover playerMover;
         [SerializeField] private Civilization.Building.BuildManager buildManager;
+        [SerializeField] private BossSpawner bossSpawner;
 
         private GameState _state;
         private PlayerGatherer _playerGatherer;
@@ -28,9 +30,13 @@ namespace Civilization.UI
         private float _energy;
         private float _maxEnergy;
         private bool _helpVisible;
+        private bool _inventoryVisible;
         private float _refusedMessageRemaining;
         private string _refusedMessage = "";
         private float _victoryMessageRemaining;
+        private string _victoryMessage = "";
+        private float _bossDefeatedMessageRemaining;
+        private string _bossDefeatedMessage = "";
 
         private static PlayerVitalsHud _instance;
 
@@ -55,6 +61,10 @@ namespace Civilization.UI
             if (buildManager == null)
             {
                 buildManager = playerMover.GetComponent<Civilization.Building.BuildManager>();
+            }
+            if (bossSpawner == null)
+            {
+                bossSpawner = FindAnyObjectByType<BossSpawner>();
             }
             if (_playerGatherer == null)
             {
@@ -93,6 +103,11 @@ namespace Civilization.UI
                 _helpVisible = !_helpVisible;
             }
 
+            if (keyboard.iKey.wasPressedThisFrame)
+            {
+                _inventoryVisible = !_inventoryVisible;
+            }
+
             if (_refusedMessageRemaining > 0f)
             {
                 _refusedMessageRemaining -= Time.unscaledDeltaTime;
@@ -105,6 +120,11 @@ namespace Civilization.UI
             if (_victoryMessageRemaining > 0f)
             {
                 _victoryMessageRemaining -= Time.unscaledDeltaTime;
+            }
+
+            if (_bossDefeatedMessageRemaining > 0f)
+            {
+                _bossDefeatedMessageRemaining -= Time.unscaledDeltaTime;
             }
 
 #if UNITY_EDITOR
@@ -146,16 +166,31 @@ namespace Civilization.UI
         }
 
         /// <summary>
-        /// Shows the short victory message after the dragon is defeated.
+        /// Shows the short victory message after a boss is captured.
         /// </summary>
-        public static void ShowVictory()
+        public static void ShowVictory(string bossName)
         {
             if (_instance == null)
             {
                 return;
             }
 
+            _instance._victoryMessage = $"VICTORY: {bossName} captured!";
             _instance._victoryMessageRemaining = 5f;
+        }
+
+        /// <summary>
+        /// Shows the short message after a boss is killed and scheduled to return.
+        /// </summary>
+        public static void ShowBossDefeated(string bossName)
+        {
+            if (_instance == null)
+            {
+                return;
+            }
+
+            _instance._bossDefeatedMessage = $"{bossName} defeated, it will return";
+            _instance._bossDefeatedMessageRemaining = 4f;
         }
 
         private void OnGUI()
@@ -179,6 +214,7 @@ namespace Civilization.UI
             DrawBar(new Rect(20f, 50f, 260f, 24f), "Energy", _energy, _maxEnergy, EnergyColor);
             DrawWallStatus();
             DrawInventory();
+            DrawInventoryPanel();
 
             if (_state != null)
             {
@@ -225,9 +261,9 @@ namespace Civilization.UI
 
             if (_helpVisible)
             {
-                Rect helpRect = new Rect(Screen.width - 330f, 20f, 310f, 306f);
+                Rect helpRect = new Rect(Screen.width - 330f, 20f, 310f, 326f);
                 GUI.Box(helpRect, "Controls (H to close)");
-                GUI.Label(new Rect(helpRect.x + 12f, helpRect.y + 32f, 286f, 250f),
+                GUI.Label(new Rect(helpRect.x + 12f, helpRect.y + 32f, 286f, 272f),
                     "B - Place Home\n" +
                     "L - Buy hex at player position\n" +
                     "U - Upgrade clan\n" +
@@ -238,10 +274,11 @@ namespace Civilization.UI
                     "2 - Use Healing Herb\n" +
                     "J - Melee combo (3 hits)\n" +
                     "Q - Dodge (20 Energy)\n" +
-                    "C - Capture (horses need Stable + space)\n" +
+                    "C - Capture weakened targets\n" +
                     "R - Repair nearby wall or gate\n" +
                     "T - Teleport Home\n" +
-                    "F - Restore near Home",
+                    "F - Restore near Home\n" +
+                    "I - Inventory",
                     _readoutStyle);
             }
 
@@ -253,11 +290,19 @@ namespace Civilization.UI
                     _readoutStyle);
             }
 
-            if (_victoryMessageRemaining > 0f)
+            if (_victoryMessageRemaining > 0f && !string.IsNullOrEmpty(_victoryMessage))
             {
                 GUI.Label(
-                    new Rect(Screen.width * 0.5f - 170f, 20f, 340f, 34f),
-                    "VICTORY",
+                    new Rect(Screen.width * 0.5f - 220f, 20f, 440f, 34f),
+                    _victoryMessage,
+                    _readoutStyle);
+            }
+
+            if (_bossDefeatedMessageRemaining > 0f && !string.IsNullOrEmpty(_bossDefeatedMessage))
+            {
+                GUI.Label(
+                    new Rect(Screen.width * 0.5f - 220f, 58f, 440f, 34f),
+                    _bossDefeatedMessage,
                     _readoutStyle);
             }
         }
@@ -329,6 +374,97 @@ namespace Civilization.UI
             }
         }
 
+        private void DrawInventoryPanel()
+        {
+            if (!_inventoryVisible)
+            {
+                return;
+            }
+
+            var itemLines = new List<string>();
+            if (_playerGatherer != null &&
+                _playerGatherer.Inventory != null &&
+                _playerGatherer.ItemDefinitions != null)
+            {
+                var shownIds = new HashSet<string>();
+                IReadOnlyList<ItemDefinition> definitions = _playerGatherer.ItemDefinitions;
+                for (int i = 0; i < definitions.Count; i++)
+                {
+                    ItemDefinition definition = definitions[i];
+                    if (definition == null ||
+                        string.IsNullOrEmpty(definition.Id) ||
+                        !shownIds.Add(definition.Id))
+                    {
+                        continue;
+                    }
+
+                    int amount = _playerGatherer.Inventory.GetAmount(definition.Id);
+                    string suffix = definition.Id == ItemIds.Berries
+                        ? " (1)"
+                        : definition.Id == ItemIds.HealingHerb
+                            ? " (2)"
+                            : "";
+                    itemLines.Add($"{definition.DisplayName}{suffix}: {amount}");
+                }
+            }
+
+            if (itemLines.Count == 0)
+            {
+                itemLines.Add("None");
+            }
+
+            var bossLines = new List<string>();
+            if (_state != null && _state.CapturedBossIds != null && bossSpawner != null)
+            {
+                var shownBossIds = new HashSet<string>();
+                for (int i = 0; i < _state.CapturedBossIds.Count; i++)
+                {
+                    string bossId = _state.CapturedBossIds[i];
+                    if (string.IsNullOrWhiteSpace(bossId) ||
+                        !shownBossIds.Add(bossId) ||
+                        !bossSpawner.TryGetDefinition(bossId, out BossDefinition definition))
+                    {
+                        continue;
+                    }
+
+                    string displayName = string.IsNullOrWhiteSpace(definition.DisplayName)
+                        ? definition.Id
+                        : definition.DisplayName;
+                    bossLines.Add($"- {displayName}");
+                }
+            }
+
+            if (bossLines.Count == 0)
+            {
+                bossLines.Add("None");
+            }
+
+            const float width = 360f;
+            float height = 108f + (itemLines.Count + bossLines.Count) * 22f;
+            Rect panel = new Rect(Screen.width * 0.5f - width * 0.5f, 96f, width, height);
+            GUI.Box(panel, "Inventory (I to close)");
+
+            float labelX = panel.x + 16f;
+            float labelY = panel.y + 30f;
+            float labelWidth = width - 32f;
+            GUI.Label(new Rect(labelX, labelY, labelWidth, 22f), "Items", _readoutStyle);
+            labelY += 22f;
+            for (int i = 0; i < itemLines.Count; i++)
+            {
+                GUI.Label(new Rect(labelX, labelY, labelWidth, 22f), itemLines[i], _readoutStyle);
+                labelY += 22f;
+            }
+
+            labelY += 10f;
+            GUI.Label(new Rect(labelX, labelY, labelWidth, 22f), "Bosses", _readoutStyle);
+            labelY += 22f;
+            for (int i = 0; i < bossLines.Count; i++)
+            {
+                GUI.Label(new Rect(labelX, labelY, labelWidth, 22f), bossLines[i], _readoutStyle);
+                labelY += 22f;
+            }
+        }
+
         private string GetObjective()
         {
             if (_playerGatherer == null || _playerGatherer.Inventory == null)
@@ -364,7 +500,7 @@ namespace Civilization.UI
                 return "Place an NPC house";
             }
 
-            if (!_state.DragonDefeated)
+            if (!_state.IsBossCaptured(BossIds.Dragon))
             {
                 return "Defeat the dragon";
             }

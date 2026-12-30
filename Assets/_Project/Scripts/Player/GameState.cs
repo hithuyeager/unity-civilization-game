@@ -16,6 +16,13 @@ namespace Civilization.Player
     }
 
     [Serializable]
+    public sealed class BossRespawnEntry
+    {
+        public string BossId;
+        public float RemainingSeconds;
+    }
+
+    [Serializable]
     public struct WallDamageEntry
     {
         public HexCoord Hex;
@@ -34,7 +41,8 @@ namespace Civilization.Player
         public bool HasStable;
         public Vector3 StablePosition;
         public List<MonsterData> OwnedHorses = new();
-        public bool DragonDefeated;
+        public List<string> CapturedBossIds = new();
+        public List<BossRespawnEntry> BossRespawns = new();
         public int ClanLevel = 1;
 
         public List<WallDamageEntry> WallDamage = new();
@@ -197,6 +205,118 @@ namespace Civilization.Player
             EnergyChanged?.Invoke(energy, maxEnergy);
         }
 
+        /// <summary>
+        /// Gets whether the supplied boss ID has been captured.
+        /// </summary>
+        public bool IsBossCaptured(string bossId)
+        {
+            if (string.IsNullOrWhiteSpace(bossId) || CapturedBossIds == null)
+            {
+                return false;
+            }
+
+            for (int i = 0; i < CapturedBossIds.Count; i++)
+            {
+                if (CapturedBossIds[i] == bossId)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Records one captured boss and clears any pending respawn for that boss.
+        /// </summary>
+        public bool CaptureBoss(string bossId)
+        {
+            if (string.IsNullOrWhiteSpace(bossId))
+            {
+                throw new ArgumentException("Boss IDs must not be empty.", nameof(bossId));
+            }
+
+            EnsureInitialized();
+            bossId = bossId.Trim();
+            if (IsBossCaptured(bossId))
+            {
+                return false;
+            }
+
+            CapturedBossIds.Add(bossId);
+            ClearBossRespawnInternal(bossId);
+            return true;
+        }
+
+        /// <summary>
+        /// Gets the remaining play-time respawn delay for a boss, or null when none is pending.
+        /// </summary>
+        public BossRespawnEntry FindBossRespawn(string bossId)
+        {
+            if (string.IsNullOrWhiteSpace(bossId) || BossRespawns == null)
+            {
+                return null;
+            }
+
+            for (int i = 0; i < BossRespawns.Count; i++)
+            {
+                BossRespawnEntry entry = BossRespawns[i];
+                if (entry != null && entry.BossId == bossId)
+                {
+                    return entry;
+                }
+            }
+
+            return null;
+        }
+
+        /// <summary>
+        /// Sets the remaining play-time respawn delay for an uncaptured boss.
+        /// </summary>
+        public void SetBossRespawn(string bossId, float remainingSeconds)
+        {
+            if (string.IsNullOrWhiteSpace(bossId))
+            {
+                throw new ArgumentException("Boss IDs must not be empty.", nameof(bossId));
+            }
+
+            EnsureInitialized();
+            bossId = bossId.Trim();
+            if (IsBossCaptured(bossId))
+            {
+                ClearBossRespawnInternal(bossId);
+                return;
+            }
+
+            float remaining = IsFinite(remainingSeconds) ? Mathf.Max(0f, remainingSeconds) : 0f;
+            BossRespawnEntry entry = FindBossRespawn(bossId);
+            if (entry == null)
+            {
+                BossRespawns.Add(new BossRespawnEntry
+                {
+                    BossId = bossId,
+                    RemainingSeconds = remaining
+                });
+            }
+            else
+            {
+                entry.RemainingSeconds = remaining;
+            }
+        }
+
+        /// <summary>
+        /// Removes a pending respawn entry for the supplied boss ID.
+        /// </summary>
+        public bool ClearBossRespawn(string bossId)
+        {
+            if (string.IsNullOrWhiteSpace(bossId) || BossRespawns == null)
+            {
+                return false;
+            }
+
+            return ClearBossRespawnInternal(bossId);
+        }
+
         internal void EnsureInitialized()
         {
             if (Inventory == null)
@@ -219,6 +339,18 @@ namespace Civilization.Player
                 OwnedHorses = new List<MonsterData>();
             }
 
+            if (CapturedBossIds == null)
+            {
+                CapturedBossIds = new List<string>();
+            }
+
+            if (BossRespawns == null)
+            {
+                BossRespawns = new List<BossRespawnEntry>();
+            }
+
+            NormalizeBossState();
+
             if (WallDamage == null)
             {
                 WallDamage = new List<WallDamageEntry>();
@@ -238,6 +370,74 @@ namespace Civilization.Player
 
             health = IsFinite(health) ? Mathf.Clamp(health, 0f, maxHealth) : maxHealth;
             energy = IsFinite(energy) ? Mathf.Clamp(energy, 0f, maxEnergy) : maxEnergy;
+        }
+
+        private bool ClearBossRespawnInternal(string bossId)
+        {
+            if (BossRespawns == null)
+            {
+                return false;
+            }
+
+            bool removed = false;
+            for (int i = BossRespawns.Count - 1; i >= 0; i--)
+            {
+                BossRespawnEntry entry = BossRespawns[i];
+                if (entry != null && entry.BossId == bossId)
+                {
+                    BossRespawns.RemoveAt(i);
+                    removed = true;
+                }
+            }
+
+            return removed;
+        }
+
+        private void NormalizeBossState()
+        {
+            var seenCaptured = new HashSet<string>(StringComparer.Ordinal);
+            var normalizedCaptured = new List<string>(CapturedBossIds.Count);
+            for (int i = 0; i < CapturedBossIds.Count; i++)
+            {
+                string bossId = CapturedBossIds[i]?.Trim();
+                if (!string.IsNullOrEmpty(bossId) && seenCaptured.Add(bossId))
+                {
+                    normalizedCaptured.Add(bossId);
+                }
+            }
+
+            CapturedBossIds.Clear();
+            CapturedBossIds.AddRange(normalizedCaptured);
+
+            var seenRespawns = new HashSet<string>(StringComparer.Ordinal);
+            var normalizedRespawns = new List<BossRespawnEntry>(BossRespawns.Count);
+            for (int i = 0; i < BossRespawns.Count; i++)
+            {
+                BossRespawnEntry entry = BossRespawns[i];
+                if (entry == null)
+                {
+                    continue;
+                }
+
+                string bossId = entry.BossId?.Trim();
+                if (string.IsNullOrEmpty(bossId) ||
+                    seenCaptured.Contains(bossId) ||
+                    !seenRespawns.Add(bossId))
+                {
+                    continue;
+                }
+
+                normalizedRespawns.Add(new BossRespawnEntry
+                {
+                    BossId = bossId,
+                    RemainingSeconds = IsFinite(entry.RemainingSeconds)
+                        ? Mathf.Max(0f, entry.RemainingSeconds)
+                        : 0f
+                });
+            }
+
+            BossRespawns.Clear();
+            BossRespawns.AddRange(normalizedRespawns);
         }
 
         private static void ValidateFinite(float value, string parameterName)
