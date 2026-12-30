@@ -246,6 +246,9 @@ namespace Civilization.UI
             DrawInventoryPanel();
             DrawGatePrompt();
             DrawDayNightStatus();
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+            DrawStartNightButton();
+#endif
 
             if (_state != null)
             {
@@ -408,6 +411,22 @@ namespace Civilization.UI
                 _readoutStyle);
             GUI.contentColor = previousColor;
         }
+
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+        private void DrawStartNightButton()
+        {
+            if (_dayNightManager == null || !_dayNightManager.IsDay || _dayNightManager.IsNight)
+            {
+                return;
+            }
+
+            Rect buttonRect = new Rect(Screen.width - 150f, Screen.height - 44f, 130f, 28f);
+            if (GUI.Button(buttonRect, "Start Night"))
+            {
+                _dayNightManager.StartNight();
+            }
+        }
+#endif
 
         /// <summary>
         /// The Dragon Flight HUD is only shown while the player is mounted on the Dragon.

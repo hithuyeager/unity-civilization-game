@@ -112,6 +112,28 @@ namespace Civilization.DayNight
         }
 
         /// <summary>
+        /// Advances through the normal cycle transitions until night begins.
+        /// </summary>
+        public void StartNight()
+        {
+            if (_clock == null || _clock.IsNight)
+            {
+                return;
+            }
+
+            for (int i = 0; i < 4 && !_clock.IsNight; i++)
+            {
+                float remaining = _clock.TimeUntilNightSeconds;
+                if (remaining <= 0f)
+                {
+                    remaining = Mathf.Max(1f, DayDurationSeconds);
+                }
+
+                Tick(remaining + 0.001f);
+            }
+        }
+
+        /// <summary>
         /// Resets the cycle to the start of daytime without advancing time.
         /// </summary>
         public void ResetCycle()

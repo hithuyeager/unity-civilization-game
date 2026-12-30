@@ -91,7 +91,7 @@ namespace Civilization.DayNight
         /// </summary>
         public event Action<VampireRaider> Died;
 
-        public bool IsAlive => _initialized && !_isDead && _currentHp > 0f;
+        public bool IsAlive => this != null && _initialized && !_isDead && _currentHp > 0f;
         public float CurrentHp => _currentHp;
         public float MaxHp => _settings.MaxHp;
         public NightRaidTargetDecision CurrentTarget { get; private set; } = NightRaidTargetDecision.None;

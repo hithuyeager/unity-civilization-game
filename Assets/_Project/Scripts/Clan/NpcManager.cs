@@ -321,18 +321,24 @@ namespace Civilization.Clan
             IDefenderTarget target = guard.Target;
             if (target != null)
             {
-                Vector3 targetPosition = target.TargetPosition;
-                if (!IsHostileTarget(target) ||
-                    IsBeyondLeash(guard, targetPosition) ||
-                    IsPathBlocked(currentPosition, targetPosition))
+                if (!IsHostileTarget(target))
                 {
                     BeginGuardReturn(guard);
                 }
                 else
                 {
-                    UpdateGuardChase(guard, currentPosition, target, deltaTime);
-                    guard.Npc.Position = guard.NpcObject.transform.position;
-                    return;
+                    Vector3 targetPosition = target.TargetPosition;
+                    if (IsBeyondLeash(guard, targetPosition) ||
+                        IsPathBlocked(currentPosition, targetPosition))
+                    {
+                        BeginGuardReturn(guard);
+                    }
+                    else
+                    {
+                        UpdateGuardChase(guard, currentPosition, target, deltaTime);
+                        guard.Npc.Position = guard.NpcObject.transform.position;
+                        return;
+                    }
                 }
             }
 

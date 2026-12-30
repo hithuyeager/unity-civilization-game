@@ -148,6 +148,73 @@ namespace Civilization.DayNight
             Tick(Time.deltaTime);
         }
 
+        private void OnGUI()
+        {
+            if (Event.current == null || Event.current.type != EventType.Repaint)
+            {
+                return;
+            }
+
+            Camera cam = Camera.main;
+            if (cam == null || _activeVampires.Count == 0)
+            {
+                return;
+            }
+
+            const float margin = 40f;
+            const float labelWidth = 90f;
+            const float labelHeight = 22f;
+            float maxX = Mathf.Max(margin, Screen.width - margin);
+            float maxY = Mathf.Max(margin, Screen.height - margin);
+            for (int i = 0; i < _activeVampires.Count; i++)
+            {
+                VampireRaider raider = _activeVampires[i];
+                if (raider == null)
+                {
+                    continue;
+                }
+
+                Vector3 worldPosition = raider.transform.position + Vector3.up * 2.5f;
+                Vector3 viewport = cam.WorldToViewportPoint(worldPosition);
+                bool isBehind = viewport.z < 0f;
+                bool isOnScreen = !isBehind &&
+                                  viewport.x >= 0f && viewport.x <= 1f &&
+                                  viewport.y >= 0f && viewport.y <= 1f;
+                if (isBehind)
+                {
+                    viewport.x = 1f - viewport.x;
+                    viewport.y = 1f - viewport.y;
+                }
+
+                float screenX = Mathf.Clamp(viewport.x * Screen.width, margin, maxX);
+                float screenY = Mathf.Clamp((1f - viewport.y) * Screen.height, margin, maxY);
+                Rect labelRect = new Rect(
+                    screenX - labelWidth * 0.5f,
+                    screenY - labelHeight - 6f,
+                    labelWidth,
+                    labelHeight);
+                GUI.Label(labelRect, "VAMPIRE");
+
+                if (!isOnScreen)
+                {
+                    float dx = screenX - Screen.width * 0.5f;
+                    float dy = screenY - Screen.height * 0.5f;
+                    string arrow;
+                    if (Mathf.Abs(dx) > Mathf.Abs(dy))
+                    {
+                        arrow = dx >= 0f ? "→" : "←";
+                    }
+                    else
+                    {
+                        arrow = dy >= 0f ? "↓" : "↑";
+                    }
+
+                    Rect arrowRect = new Rect(screenX - 10f, screenY - 10f, 20f, 20f);
+                    GUI.Label(arrowRect, arrow);
+                }
+            }
+        }
+
         private void WireReferences()
         {
             if (dayNightManager == null)
@@ -346,6 +413,7 @@ namespace Civilization.DayNight
                 _selectedSpawnPositions);
             if (!selected)
             {
+                Debug.LogWarning($"[NightRaid] Spawn failed: {_spawnCandidates.Count} spawn candidate(s).", this);
                 _session.NotifySpawnMissed();
                 SpawnAttemptFailed?.Invoke();
                 return;
@@ -356,7 +424,11 @@ namespace Civilization.DayNight
             {
                 for (int i = 0; i < _selectedSpawnPositions.Count; i++)
                 {
-                    VampireRaider raider = CreateVampire(_selectedSpawnPositions[i]);
+                    Vector3 spawnPosition = _selectedSpawnPositions[i];
+                    bool isInsideOwnedTerritory = landPurchaseManager != null &&
+                                                  landPurchaseManager.IsPointInsideTerritory(spawnPosition);
+                    Debug.Log($"[NightRaid] Spawn position {spawnPosition}; inside owned territory: {isInsideOwnedTerritory}.", this);
+                    VampireRaider raider = CreateVampire(spawnPosition);
                     if (raider == null)
                     {
                         break;
@@ -375,6 +447,7 @@ namespace Civilization.DayNight
             if (!NightRaidRules.CanCommitSpawn(created.Count, _session.Settings.VampireCount) ||
                 !_session.NotifySpawnCommitted(created.Count))
             {
+                Debug.LogWarning($"[NightRaid] Spawn failed: {_spawnCandidates.Count} spawn candidate(s).", this);
                 DestroyCreatedVampires(created);
                 _session.NotifySpawnMissed();
                 SpawnAttemptFailed?.Invoke();
@@ -546,7 +619,11 @@ namespace Civilization.DayNight
             Renderer renderer = vampireObject.GetComponent<Renderer>();
             if (renderer != null)
             {
-                renderer.material.color = vampireColor;
+                Material material = renderer.material;
+                material.color = vampireColor;
+                material.EnableKeyword("_EMISSION");
+                material.SetColor("_EmissionColor", vampireColor);
+                material.globalIlluminationFlags = MaterialGlobalIlluminationFlags.RealtimeEmissive;
             }
 
             VampireRaider raider = vampireObject.AddComponent<VampireRaider>();
