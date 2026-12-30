@@ -131,7 +131,7 @@ namespace Civilization.Clan
 
         private void UpdateGuard(GuardState guard, WildMonster[] monsters, float deltaTime)
         {
-            if (guard == null || guard.Npc == null || guard.NpcObject == null)
+            if (!IsLivingGuard(guard))
             {
                 return;
             }
@@ -292,13 +292,28 @@ namespace Civilization.Clan
 
         private WildMonster FindDogTarget(GuardState guard, WildMonster[] monsters)
         {
+            return FindNearestDogTarget(
+                guard.PostPosition,
+                guard.PostPosition,
+                guardDetectionRange,
+                monsters);
+        }
+
+        /// <summary>
+        /// Finds the nearest living Dog within range of the center whose path from the wall-check origin is clear.
+        /// </summary>
+        public WildMonster FindNearestDogTarget(
+            Vector3 rangeCenter,
+            Vector3 wallCheckStart,
+            float range,
+            WildMonster[] monsters)
+        {
             if (monsters == null)
             {
                 return null;
             }
 
-            Vector3 postPosition = guard.PostPosition;
-            float maxDistanceSq = guardDetectionRange * guardDetectionRange;
+            float maxDistanceSq = Mathf.Max(0f, range) * Mathf.Max(0f, range);
             WildMonster bestTarget = null;
             float bestDistanceSq = float.PositiveInfinity;
             for (int i = 0; i < monsters.Length; i++)
@@ -310,15 +325,15 @@ namespace Civilization.Clan
                 }
 
                 Vector3 dogPosition = monster.transform.position;
-                float deltaX = dogPosition.x - postPosition.x;
-                float deltaZ = dogPosition.z - postPosition.z;
+                float deltaX = dogPosition.x - rangeCenter.x;
+                float deltaZ = dogPosition.z - rangeCenter.z;
                 float distanceSq = deltaX * deltaX + deltaZ * deltaZ;
                 if (distanceSq > maxDistanceSq || distanceSq >= bestDistanceSq)
                 {
                     continue;
                 }
 
-                if (IsPathBlocked(postPosition, dogPosition))
+                if (IsPathBlocked(wallCheckStart, dogPosition))
                 {
                     continue;
                 }
@@ -328,6 +343,52 @@ namespace Civilization.Clan
             }
 
             return bestTarget;
+        }
+
+        /// <summary>
+        /// Returns whether a living Dog is within range of the center and has a clear path from the wall-check origin.
+        /// </summary>
+        public bool IsDogTargetValid(
+            WildMonster monster,
+            Vector3 rangeCenter,
+            Vector3 wallCheckStart,
+            float range)
+        {
+            if (!IsLivingDog(monster))
+            {
+                return false;
+            }
+
+            Vector3 dogPosition = monster.transform.position;
+            if (FlatDistance(rangeCenter, dogPosition) > Mathf.Max(0f, range))
+            {
+                return false;
+            }
+
+            return !IsPathBlocked(wallCheckStart, dogPosition);
+        }
+
+        private static bool IsLivingGuard(GuardState guard)
+        {
+            return guard != null &&
+                   guard.Npc != null &&
+                   guard.NpcObject != null;
+        }
+
+        /// <summary>
+        /// Returns whether at least one stationed guard currently counts as living.
+        /// </summary>
+        public bool HasLivingGuard()
+        {
+            foreach (GuardState guard in _guardStates.Values)
+            {
+                if (IsLivingGuard(guard))
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         private bool IsLivingDog(WildMonster monster)
@@ -544,7 +605,7 @@ namespace Civilization.Clan
 
             foreach (GuardState guard in _guardStates.Values)
             {
-                if (guard == null || guard.Target != monster)
+                if (!IsLivingGuard(guard) || guard.Target != monster)
                 {
                     continue;
                 }
@@ -575,7 +636,7 @@ namespace Civilization.Clan
 
             foreach (GuardState guard in _guardStates.Values)
             {
-                if (guard == null)
+                if (!IsLivingGuard(guard))
                 {
                     continue;
                 }

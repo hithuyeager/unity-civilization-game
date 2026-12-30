@@ -31,7 +31,16 @@ namespace Civilization.World
         [SerializeField, Min(0f)] private float bossFightAttackDistance = 3f;
         [SerializeField, Min(0f)] private float bossFightMoveSpeed = 6f;
         [SerializeField, Min(0f)] private float bossFightHeight = 4f;
+        [SerializeField, Min(0f)] private float bossSoloTriggerRange = 10f;
 
+        private enum BossFightSource
+        {
+            None,
+            Guard,
+            Autonomous
+        }
+
+        private BossFightSource _bossFightSource;
         private readonly HashSet<string> _stationedGuardIds = new(StringComparer.Ordinal);
         private readonly Collider[] _obstacleResults = new Collider[128];
         private ThirdPersonLandMover _playerMover;
@@ -189,22 +198,121 @@ namespace Civilization.World
         {
             if (_bossDefender == null)
             {
+                _bossFightSource = BossFightSource.None;
                 return;
             }
 
-            if (GuardCount <= 0)
+            if (!_bossDefender.IsEngaged)
             {
-                _bossDefender.CancelFight();
-                return;
+                _bossFightSource = BossFightSource.None;
             }
 
             WildMonster target = _bossDefender.Target;
-            if (target != null && !_npcManager.IsGuardTargeting(target))
+            if (target != null)
             {
-                _bossDefender.EndFight();
+                if (_bossFightSource == BossFightSource.Guard &&
+                    !_npcManager.IsGuardTargeting(target))
+                {
+                    _bossDefender.EndFight();
+                }
+                else if (_bossFightSource == BossFightSource.Autonomous &&
+                         !IsAutonomousTargetValid(target))
+                {
+                    _bossDefender.EndFight();
+                }
             }
 
-            _npcManager.ForEachGuardTarget(_bossDefender.JoinFight);
+            if (_bossFightSource != BossFightSource.None || _bossDefender.IsEngaged)
+            {
+                return;
+            }
+
+            if (_npcManager.HasLivingGuard())
+            {
+                _npcManager.ForEachGuardTarget(OfferGuardTarget);
+                return;
+            }
+
+            WildMonster autonomousTarget = FindAutonomousDogTarget();
+            if (autonomousTarget == null)
+            {
+                return;
+            }
+
+            _bossDefender.JoinFight(autonomousTarget);
+            if (_bossDefender.Target != null)
+            {
+                _bossFightSource = BossFightSource.Autonomous;
+            }
+        }
+
+        private void OfferGuardTarget(WildMonster target)
+        {
+            if (_bossDefender == null || _bossFightSource != BossFightSource.None)
+            {
+                return;
+            }
+
+            _bossDefender.JoinFight(target);
+            if (_bossDefender.Target != null)
+            {
+                _bossFightSource = BossFightSource.Guard;
+            }
+        }
+
+        private WildMonster FindAutonomousDogTarget()
+        {
+            if (!TryGetBossTriggerGeometry(out Vector3 midpoint, out Vector3 wallCheckStart))
+            {
+                return null;
+            }
+
+            WildMonster[] monsters = FindObjectsByType<WildMonster>(FindObjectsInactive.Exclude);
+            return _npcManager.FindNearestDogTarget(
+                midpoint,
+                wallCheckStart,
+                bossSoloTriggerRange,
+                monsters);
+        }
+
+        private bool IsAutonomousTargetValid(WildMonster target)
+        {
+            if (!TryGetBossTriggerGeometry(out Vector3 midpoint, out Vector3 wallCheckStart))
+            {
+                return false;
+            }
+
+            return _npcManager.IsDogTargetValid(
+                target,
+                midpoint,
+                wallCheckStart,
+                bossSoloTriggerRange);
+        }
+
+        private bool TryGetBossTriggerGeometry(out Vector3 midpoint, out Vector3 wallCheckStart)
+        {
+            Vector3 outward;
+            if (TryGetGateFrame(out GateFrame frame))
+            {
+                midpoint = frame.Midpoint;
+                outward = frame.Outward;
+            }
+            else if (_hasRememberedFrame)
+            {
+                midpoint = _rememberedMidpoint;
+                outward = _rememberedOutward;
+            }
+            else
+            {
+                midpoint = default;
+                wallCheckStart = default;
+                return false;
+            }
+
+            float outsideDistance = NpcManager.NpcScale * 0.5f + guardClearance;
+            wallCheckStart = midpoint + outward * outsideDistance;
+            wallCheckStart.y = midpoint.y;
+            return true;
         }
 
         /// <summary>
@@ -826,6 +934,7 @@ namespace Civilization.World
 
             _bossDisplay = null;
             _bossDefender = null;
+            _bossFightSource = BossFightSource.None;
             _hasBossDisplayLocalBounds = false;
             _bossDisplayLocalBounds = default;
             _bossDisplayId = "";
