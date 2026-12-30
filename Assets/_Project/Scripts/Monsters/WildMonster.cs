@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using Civilization.Player;
 using Civilization.UI;
 using Civilization.World;
@@ -45,6 +46,15 @@ namespace Civilization.Monsters
         [SerializeField, Min(0f)] private float giveUpRange = 18f;
         [SerializeField, Min(0f)] private float chaseSpeedMultiplier = 1.8f;
         [SerializeField, Min(0f)] private float attackCooldownSeconds = 0.6f;
+        [SerializeField, Min(0f)] private float defenderAttackDamage = 5f;
+        [SerializeField, Min(0.01f)] private float defenderAttackIntervalSeconds = 1.5f;
+
+        private enum DogCombatTarget
+        {
+            None,
+            Player,
+            Defender
+        }
 
         private Vector3 _spawnPosition;
         private Vector3 _targetPosition;
@@ -59,7 +69,11 @@ namespace Civilization.Monsters
         private float _groundY;
         private bool _isFleeing;
         private bool _isDead;
-        private bool _isChasing;
+        private DogCombatTarget _combatTarget;
+        private GateAssignmentManager _gateDefense;
+        private readonly List<DefenderHandle> _defenderCandidates = new();
+        private DefenderHandle _defenderTarget;
+        private bool _hasDefenderTarget;
         private bool _isWindingUp;
         private float _windUpRemaining;
         private float _windUpTotal;
@@ -84,7 +98,7 @@ namespace Civilization.Monsters
         public bool IsCaptured => data != null && data.IsCaptured;
         public bool IsDead => _isDead;
         public bool IsFleeing => _isFleeing;
-        public bool IsChasing => _isChasing;
+        public bool IsChasing => _combatTarget != DogCombatTarget.None;
         public bool IsWindingUp => _isWindingUp;
 
         private void Start()
@@ -102,6 +116,7 @@ namespace Civilization.Monsters
             transform.position = _spawnPosition;
             data.Position = _spawnPosition;
             _landPurchaseManager = FindAnyObjectByType<LandPurchaseManager>();
+            _gateDefense = FindAnyObjectByType<GateAssignmentManager>();
             _targetPosition = ChooseTargetPosition();
         }
 
@@ -268,7 +283,9 @@ namespace Civilization.Monsters
             float chaseDistance,
             float giveUpDistance,
             float speedMultiplier,
-            float cooldown)
+            float cooldown,
+            float retaliationDamage,
+            float retaliationInterval)
         {
             attackDamage = Mathf.Max(0f, damage);
             windUpSeconds = Mathf.Max(0.01f, windUpDuration);
@@ -277,6 +294,8 @@ namespace Civilization.Monsters
             giveUpRange = Mathf.Max(chaseRange, giveUpDistance);
             chaseSpeedMultiplier = Mathf.Max(0f, speedMultiplier);
             attackCooldownSeconds = Mathf.Max(0f, cooldown);
+            defenderAttackDamage = Mathf.Max(0f, retaliationDamage);
+            defenderAttackIntervalSeconds = Mathf.Max(0.01f, retaliationInterval);
         }
 
         /// <summary>
@@ -299,6 +318,40 @@ namespace Civilization.Monsters
         /// </summary>
         public void TakeDamage(float amount)
         {
+            ApplyDamage(amount);
+        }
+
+        /// <summary>
+        /// Applies defender damage and records the attacker only when it is a valid target now.
+        /// </summary>
+        public bool TakeDamageFromDefender(float amount, DefenderHandle attacker)
+        {
+            bool canRetaliate = false;
+            if (!ApplyDamage(amount, out canRetaliate))
+            {
+                return false;
+            }
+
+            if (canRetaliate &&
+                data != null &&
+                data.Species == MonsterSpecies.Dog &&
+                !_isFleeing &&
+                !IsBelowCaptureThreshold())
+            {
+                RegisterDefenderAttacker(attacker);
+            }
+
+            return true;
+        }
+
+        private bool ApplyDamage(float amount)
+        {
+            return ApplyDamage(amount, out _);
+        }
+
+        private bool ApplyDamage(float amount, out bool canRetaliate)
+        {
+            canRetaliate = false;
             if (amount <= 0f || float.IsNaN(amount) || float.IsInfinity(amount))
             {
                 throw new ArgumentOutOfRangeException(nameof(amount), "Damage must be finite and greater than zero.");
@@ -306,7 +359,7 @@ namespace Civilization.Monsters
 
             if (data == null || data.IsCaptured || _isDead)
             {
-                return;
+                return false;
             }
 
             data.CurrentHp = Mathf.Max(0f, data.CurrentHp - amount);
@@ -316,21 +369,49 @@ namespace Civilization.Monsters
             if (data.CurrentHp <= 0f)
             {
                 RemoveAsLost();
-                return;
+                return true;
             }
 
             if (data.Species == MonsterSpecies.Dog && !IsBelowCaptureThreshold())
             {
                 _pauseTimer = 0f;
-                return;
+                canRetaliate = !_isFleeing;
+                return true;
             }
 
             _isFleeing = true;
             _fleeTimer = FleeDuration;
             _pauseTimer = 0f;
-            _isChasing = false;
-            CancelDogAttack();
+            StopDogCombat();
             _targetPosition = ChooseFleeTargetPosition();
+            return true;
+        }
+
+        private void RegisterDefenderAttacker(DefenderHandle attacker)
+        {
+            if (!IsDefenderTargetValid(attacker, chaseRange, out _))
+            {
+                return;
+            }
+
+            if (!_defenderCandidates.Contains(attacker))
+            {
+                _defenderCandidates.Add(attacker);
+            }
+
+            if (_hasDefenderTarget &&
+                IsDefenderTargetValid(_defenderTarget, giveUpRange, out _))
+            {
+                return;
+            }
+
+            if (_hasDefenderTarget)
+            {
+                _defenderCandidates.Remove(_defenderTarget);
+                ClearDefenderTarget();
+            }
+
+            SelectDefenderCandidate();
         }
 
         /// <summary>
@@ -413,8 +494,7 @@ namespace Civilization.Monsters
 
             _isDead = true;
             _isFleeing = false;
-            _isChasing = false;
-            CancelDogAttack();
+            StopDogCombat();
             _healthBar?.SetVisible(false);
             data.Position = transform.position;
             Lost?.Invoke(this);
@@ -428,9 +508,218 @@ namespace Civilization.Monsters
                 _attackCooldownRemaining = Mathf.Max(0f, _attackCooldownRemaining - deltaTime);
             }
 
+            if (UpdateDefenderTarget())
+            {
+                return UpdateDefenderCombat(deltaTime);
+            }
+
+            return UpdatePlayerCombat(deltaTime);
+        }
+
+        private bool UpdateDefenderTarget()
+        {
+            for (int i = _defenderCandidates.Count - 1; i >= 0; i--)
+            {
+                if (!IsDefenderTargetValid(_defenderCandidates[i], giveUpRange, out _))
+                {
+                    _defenderCandidates.RemoveAt(i);
+                }
+            }
+
+            if (_hasDefenderTarget && !_defenderCandidates.Contains(_defenderTarget))
+            {
+                ClearDefenderTarget();
+            }
+
+            if (_hasDefenderTarget)
+            {
+                if (_combatTarget != DogCombatTarget.Defender)
+                {
+                    SwitchToDefender(_defenderTarget);
+                }
+
+                return true;
+            }
+
+            SelectDefenderCandidate();
+            return _hasDefenderTarget && _combatTarget == DogCombatTarget.Defender;
+        }
+
+        private void SelectDefenderCandidate()
+        {
+            DefenderHandle bestHandle = default;
+            float bestDistanceSq = float.PositiveInfinity;
+            for (int i = _defenderCandidates.Count - 1; i >= 0; i--)
+            {
+                DefenderHandle candidate = _defenderCandidates[i];
+                if (!IsDefenderTargetValid(candidate, giveUpRange, out Vector3 candidatePosition))
+                {
+                    _defenderCandidates.RemoveAt(i);
+                    continue;
+                }
+
+                float distanceSq = FlatDistanceSquared(transform.position, candidatePosition);
+                if (distanceSq < bestDistanceSq)
+                {
+                    bestDistanceSq = distanceSq;
+                    bestHandle = candidate;
+                }
+            }
+
+            if (bestDistanceSq < float.PositiveInfinity)
+            {
+                SwitchToDefender(bestHandle);
+                return;
+            }
+
+            if (_combatTarget == DogCombatTarget.Defender)
+            {
+                _combatTarget = DogCombatTarget.None;
+            }
+        }
+
+        private void SwitchToDefender(DefenderHandle handle)
+        {
+            if (_combatTarget != DogCombatTarget.Defender ||
+                !_hasDefenderTarget ||
+                _defenderTarget != handle)
+            {
+                CancelDogAttack();
+            }
+
+            _defenderTarget = handle;
+            _hasDefenderTarget = true;
+            _combatTarget = DogCombatTarget.Defender;
+            _pauseTimer = 0f;
+            _targetPosition = transform.position;
+        }
+
+        private void ClearDefenderTarget()
+        {
+            _hasDefenderTarget = false;
+            _defenderTarget = default;
+            if (_combatTarget == DogCombatTarget.Defender)
+            {
+                _combatTarget = DogCombatTarget.None;
+            }
+        }
+
+        private bool IsDefenderTargetValid(
+            DefenderHandle handle,
+            float maxDistance,
+            out Vector3 position)
+        {
+            position = default;
+            if (_gateDefense == null)
+            {
+                _gateDefense = FindAnyObjectByType<GateAssignmentManager>();
+            }
+
+            if (_gateDefense == null ||
+                !_gateDefense.TryGetAvailableDefenderPosition(handle, out position))
+            {
+                return false;
+            }
+
+            if (FlatDistance(transform.position, position) > Mathf.Max(0f, maxDistance))
+            {
+                return false;
+            }
+
+            if (_landPurchaseManager == null)
+            {
+                return true;
+            }
+
+            Vector3 start = transform.position;
+            Vector3 end = position;
+            end.y = start.y;
+            return !_landPurchaseManager.IsMonsterBlockedByPerimeter(start, end);
+        }
+
+        private bool UpdateDefenderCombat(float deltaTime)
+        {
+            if (!IsDefenderTargetValid(_defenderTarget, giveUpRange, out Vector3 defenderPosition))
+            {
+                _defenderCandidates.Remove(_defenderTarget);
+                ClearDefenderTarget();
+                return UpdatePlayerCombat(deltaTime);
+            }
+
+            float distance = FlatDistance(transform.position, defenderPosition);
+            FaceTarget(defenderPosition);
+            if (_isWindingUp)
+            {
+                _windUpRemaining -= deltaTime;
+                if (_windUpRemaining <= 0f)
+                {
+                    _isWindingUp = false;
+                    _windUpRemaining = 0f;
+                    _windUpTotal = 0f;
+                    _attackCooldownRemaining = Mathf.Max(
+                        0f,
+                        defenderAttackIntervalSeconds - windUpSeconds);
+                    if (IsDefenderTargetValid(_defenderTarget, giveUpRange, out defenderPosition) &&
+                        FlatDistance(transform.position, defenderPosition) <= attackRange &&
+                        _gateDefense.TryDogAttackDefender(_defenderTarget, defenderAttackDamage))
+                    {
+                        Debug.Log(
+                            $"Dog retaliated for {defenderAttackDamage} damage against {_defenderTarget.Kind}.",
+                            this);
+                    }
+                }
+
+                data.Position = transform.position;
+                return true;
+            }
+
+            if (_attackCooldownRemaining > 0f)
+            {
+                data.Position = transform.position;
+                return true;
+            }
+
+            if (distance <= attackRange)
+            {
+                _isWindingUp = true;
+                _windUpRemaining = windUpSeconds;
+                _windUpTotal = Mathf.Max(windUpSeconds, 0.0001f);
+                data.Position = transform.position;
+                return true;
+            }
+
+            Vector3 targetPosition = ClampToPlayfield(defenderPosition);
+            targetPosition.y = _groundY;
+            float speed = moveSpeed * chaseSpeedMultiplier;
+            Vector3 nextPosition = Vector3.MoveTowards(
+                transform.position,
+                targetPosition,
+                speed * deltaTime);
+            nextPosition.y = _groundY;
+            if (_landPurchaseManager != null &&
+                _landPurchaseManager.IsMonsterBlockedByPerimeter(transform.position, nextPosition))
+            {
+                _defenderCandidates.Remove(_defenderTarget);
+                ClearDefenderTarget();
+                return UpdatePlayerCombat(deltaTime);
+            }
+
+            Vector3 displacement = nextPosition - transform.position;
+            transform.position = nextPosition;
+            data.Position = transform.position;
+            if (displacement.sqrMagnitude > 0.000001f)
+            {
+                transform.rotation = Quaternion.LookRotation(displacement);
+            }
+
+            return true;
+        }
+
+        private bool UpdatePlayerCombat(float deltaTime)
+        {
             if (_playerTransform == null || _playerState == null || _playerState.Health <= 0f)
             {
-                StopDogCombat();
+                StopPlayerCombat();
                 return false;
             }
 
@@ -439,27 +728,27 @@ namespace Civilization.Monsters
             bool blocked = _landPurchaseManager != null &&
                 _landPurchaseManager.IsMonsterBlockedByPerimeter(transform.position, playerPosition);
 
-            if (_isChasing && (distance > giveUpRange || blocked))
+            if (_combatTarget == DogCombatTarget.Player && (distance > giveUpRange || blocked))
             {
-                StopDogCombat();
+                StopPlayerCombat();
                 _pauseTimer = UnityEngine.Random.Range(0.35f, 1.25f);
                 data.Position = transform.position;
                 return false;
             }
 
-            if (!_isChasing)
+            if (_combatTarget != DogCombatTarget.Player)
             {
                 if (distance > chaseRange || blocked)
                 {
                     return false;
                 }
 
-                _isChasing = true;
+                _combatTarget = DogCombatTarget.Player;
                 _pauseTimer = 0f;
                 _targetPosition = transform.position;
             }
 
-            FacePlayer(playerPosition);
+            FaceTarget(playerPosition);
             if (_isWindingUp)
             {
                 _windUpRemaining -= deltaTime;
@@ -508,7 +797,7 @@ namespace Civilization.Monsters
             if (_landPurchaseManager != null &&
                 _landPurchaseManager.IsMonsterBlockedByPerimeter(transform.position, nextPosition))
             {
-                StopDogCombat();
+                StopPlayerCombat();
                 _pauseTimer = UnityEngine.Random.Range(0.35f, 1.25f);
                 data.Position = transform.position;
                 return false;
@@ -535,9 +824,9 @@ namespace Civilization.Monsters
             return _playerCombat == null || !_playerCombat.IsInvulnerable;
         }
 
-        private void FacePlayer(Vector3 playerPosition)
+        private void FaceTarget(Vector3 targetPosition)
         {
-            Vector3 look = playerPosition - transform.position;
+            Vector3 look = targetPosition - transform.position;
             look.y = 0f;
             if (look.sqrMagnitude > 0.0001f)
             {
@@ -547,7 +836,22 @@ namespace Civilization.Monsters
 
         private void StopDogCombat()
         {
-            _isChasing = false;
+            _combatTarget = DogCombatTarget.None;
+            _hasDefenderTarget = false;
+            _defenderTarget = default;
+            _defenderCandidates.Clear();
+            _attackCooldownRemaining = 0f;
+            CancelDogAttack();
+        }
+
+        private void StopPlayerCombat()
+        {
+            if (_combatTarget != DogCombatTarget.Player)
+            {
+                return;
+            }
+
+            _combatTarget = DogCombatTarget.None;
             _attackCooldownRemaining = 0f;
             CancelDogAttack();
         }
@@ -561,14 +865,14 @@ namespace Civilization.Monsters
 
         private void HandlePlayerTeleported()
         {
-            StopDogCombat();
+            StopPlayerCombat();
         }
 
         private void HandlePlayerHealthChanged(float currentHealth, float maximumHealth)
         {
             if (currentHealth <= 0f)
             {
-                StopDogCombat();
+                StopPlayerCombat();
             }
         }
 
@@ -584,6 +888,13 @@ namespace Civilization.Monsters
             float deltaX = first.x - second.x;
             float deltaZ = first.z - second.z;
             return Mathf.Sqrt(deltaX * deltaX + deltaZ * deltaZ);
+        }
+
+        private static float FlatDistanceSquared(Vector3 first, Vector3 second)
+        {
+            float deltaX = first.x - second.x;
+            float deltaZ = first.z - second.z;
+            return deltaX * deltaX + deltaZ * deltaZ;
         }
 
         private void CreateHealthBar()

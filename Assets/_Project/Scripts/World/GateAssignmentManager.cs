@@ -35,6 +35,11 @@ namespace Civilization.World
         [Header("Gate boss duty health")]
         [SerializeField, Min(1f)] private float bossDutyBaseMaxHp = 500f;
         [SerializeField, Min(0f)] private float bossDutyHpBonusPerClanLevelAbove1 = 0.2f;
+        [Header("Defender recovery and downtime")]
+        [SerializeField, Range(0f, 1f)] private float defenderHealFractionPerSecond = 0.05f;
+        [SerializeField, Min(0f)] private float defenderHealDelaySeconds = 10f;
+        [SerializeField, Min(0.01f)] private float guardKnockoutSeconds = 60f;
+        [SerializeField, Min(0.01f)] private float bossRestSeconds = 300f;
 
         private enum BossFightSource
         {
@@ -72,6 +77,10 @@ namespace Civilization.World
         private float _nextBossLayoutTime;
         private GameState _clanLevelState;
         private int _clanLevel = ClanCombatScaling.MinClanLevel;
+        private GateDefenseSession _defense;
+
+        internal int ClanLevel => _clanLevel;
+        internal GateDefenseSession Defense => _defense;
 
         private readonly struct GateFrame
         {
@@ -101,6 +110,11 @@ namespace Civilization.World
 
         private void Awake()
         {
+            _defense = new GateDefenseSession(
+                defenderHealFractionPerSecond,
+                defenderHealDelaySeconds,
+                guardKnockoutSeconds,
+                bossRestSeconds);
             _playerMover = GetComponent<ThirdPersonLandMover>();
             _npcManager = FindAnyObjectByType<NpcManager>();
             _landPurchaseManager = FindAnyObjectByType<LandPurchaseManager>();
@@ -161,6 +175,7 @@ namespace Civilization.World
 
         private void Update()
         {
+            _defense?.Tick(Time.deltaTime);
             if (!_restored || _playerMover == null || State == null)
             {
                 return;
@@ -338,6 +353,7 @@ namespace Civilization.World
             }
 
             state.EnsureInitialized();
+            _defense?.Reset();
             SubscribeToClanLevel(state);
             ClosePanel();
             ClearBossDisplay();
@@ -371,10 +387,14 @@ namespace Civilization.World
         private void HandleClanLevelChanged(int clanLevel)
         {
             _clanLevel = clanLevel;
-            if (_bossDefender != null)
+            if (_defense == null || State == null || string.IsNullOrEmpty(State.GateBossId))
             {
-                _bossDefender.SetClanLevel(clanLevel);
+                return;
             }
+
+            DefenderHandle bossHandle = DefenderHandle.ForBoss(State.GateBossId);
+            _defense.SetMaxHp(bossHandle, CalculateBossDutyMaxHp());
+            _bossDefender?.RefreshFromDefense();
         }
 
         public bool IsGuardAssigned(string stableId)
@@ -590,18 +610,19 @@ namespace Civilization.World
                 _bossDisplay = postObject;
                 _bossDisplayId = desiredBossId;
                 _hasBossDisplayLocalBounds = TryCacheBossLocalBounds(visual);
+                DefenderHandle bossHandle = DefenderHandle.ForBoss(desiredBossId);
+                _defense.RegisterOrUpdateMaxHp(bossHandle, CalculateBossDutyMaxHp());
                 _bossDefender = postObject.AddComponent<GateBossDefender>();
                 _bossDefender.Initialize(
                     motionTransform,
+                    this,
+                    bossHandle,
                     bossFightRange,
                     bossFightDamage,
                     bossFightAttackInterval,
                     bossFightAttackDistance,
                     bossFightMoveSpeed,
-                    bossFightHeight,
-                    bossDutyBaseMaxHp,
-                    bossDutyHpBonusPerClanLevelAbove1,
-                    _clanLevel);
+                    bossFightHeight);
                 created = true;
             }
 
@@ -962,6 +983,124 @@ namespace Civilization.World
             _rememberedAlong = frame.Along;
             _rememberedOutward = frame.Outward;
             _rememberedClearWidth = frame.ClearWidth;
+        }
+
+        private float CalculateBossDutyMaxHp()
+        {
+            return ClanCombatScaling.ScaleDefenderHealth(
+                bossDutyBaseMaxHp,
+                _clanLevel,
+                bossDutyHpBonusPerClanLevelAbove1);
+        }
+
+        internal void RegisterGuardDefender(string stableId, float maxHp)
+        {
+            _defense?.RegisterOrUpdateMaxHp(DefenderHandle.ForGuard(stableId), maxHp);
+        }
+
+        internal void SetDefenderMaxHp(DefenderHandle handle, float maxHp)
+        {
+            _defense?.SetMaxHp(handle, maxHp);
+        }
+
+        internal bool IsDefenderDown(DefenderHandle handle)
+        {
+            return _defense != null && _defense.IsDown(handle);
+        }
+
+        internal bool TryGetDefenderHealth(
+            DefenderHandle handle,
+            out GateDefenseSession.HealthSnapshot health)
+        {
+            if (_defense != null && _defense.TryGetHealth(handle, out health))
+            {
+                return true;
+            }
+
+            health = default;
+            return false;
+        }
+
+        /// <summary>
+        /// Resolves a conscious, currently assigned defender to its live world position.
+        /// </summary>
+        internal bool TryGetAvailableDefenderPosition(DefenderHandle handle, out Vector3 position)
+        {
+            position = default;
+            GameState state = State;
+            if (_defense == null || state == null || !_defense.IsAvailable(handle))
+            {
+                return false;
+            }
+
+            if (handle.Kind == DefenderKind.Guard)
+            {
+                return state.GateGuardNpcIds.Contains(handle.Id) &&
+                       _npcManager.TryGetStationedGuardPosition(handle.Id, out position);
+            }
+
+            if (state.GateBossId != handle.Id ||
+                _bossDefender == null ||
+                _bossDisplay == null ||
+                !_bossDisplay.activeInHierarchy)
+            {
+                return false;
+            }
+
+            position = _bossDefender.TargetPosition;
+            return true;
+        }
+
+        /// <summary>
+        /// Applies a conscious defender's attack and lets the Dog record a valid attacker.
+        /// </summary>
+        internal bool TryDefenderAttackDog(DefenderHandle handle, WildMonster dog, float damage)
+        {
+            if (dog == null ||
+                !TryGetAvailableDefenderPosition(handle, out _) ||
+                !dog.TakeDamageFromDefender(damage, handle))
+            {
+                return false;
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// Applies a Dog's retaliation damage through the runtime defense session.
+        /// </summary>
+        internal bool TryDogAttackDefender(DefenderHandle handle, float damage)
+        {
+            if (_defense == null || !TryGetAvailableDefenderPosition(handle, out _))
+            {
+                return false;
+            }
+
+            GateDefenseSession.DamageResult result = _defense.ApplyDamage(handle, damage);
+            if (!result.Applied)
+            {
+                return false;
+            }
+
+            if (result.KnockedOut)
+            {
+                HandleDefenderKnockedOut(handle);
+            }
+
+            return true;
+        }
+
+        private void HandleDefenderKnockedOut(DefenderHandle handle)
+        {
+            if (handle.Kind == DefenderKind.Guard)
+            {
+                _npcManager.NotifyGuardKnockedOut(handle.Id);
+                Debug.Log($"Gate guard '{handle.Id}' was knocked out.", this);
+                return;
+            }
+
+            _bossDefender?.NotifyKnockedOut();
+            Debug.Log($"Gate boss '{handle.Id}' was knocked out.", this);
         }
 
         private void ClearBossDisplay()

@@ -6,8 +6,8 @@ using UnityEngine;
 namespace Civilization.World
 {
     /// <summary>
-    /// Drives a gate-assigned boss display during guard fights. This only moves the visual;
-    /// it is not a wild boss and has no combat, capture, or collision state of its own.
+    /// Drives a gate-assigned boss display during fights. Duty health lives in the shared
+    /// defense session; this component only moves and presents the boss.
     /// </summary>
     public sealed class GateBossDefender : MonoBehaviour
     {
@@ -19,6 +19,8 @@ namespace Civilization.World
         }
 
         private Transform _motion;
+        private GateAssignmentManager _defense;
+        private DefenderHandle _handle;
         private DefenderState _state = DefenderState.Idle;
         private WildMonster _target;
         private WildMonster _reachBlockedTarget;
@@ -28,83 +30,38 @@ namespace Civilization.World
         private float _attackDistance = 3f;
         private float _moveSpeed = 6f;
         private float _flightHeight = 4f;
-        private int _clanLevel = ClanCombatScaling.MinClanLevel;
-        private float _dutyBaseMaxHp = 500f;
-        private float _dutyHpBonusPerClanLevelAbove1 = 0.2f;
-        private float _currentHp;
-        private float _maxHp;
         private UnitHealthBar _healthBar;
         private float _attackCooldownRemaining;
 
         public WildMonster Target => _target;
         public bool IsEngaged => _state != DefenderState.Idle;
+        public Vector3 TargetPosition => _motion != null ? _motion.position : transform.position;
 
         /// <summary>
         /// Connects the defender to the moving visual transform and its Inspector-configured values.
         /// </summary>
         public void Initialize(
             Transform motion,
+            GateAssignmentManager defense,
+            DefenderHandle handle,
             float rangeFromPost,
             float attackDamage,
             float attackInterval,
             float attackDistance,
             float moveSpeed,
-            float flightHeight,
-            float dutyBaseMaxHp,
-            float dutyHpBonusPerClanLevelAbove1,
-            int clanLevel)
+            float flightHeight)
         {
             _motion = motion;
+            _defense = defense;
+            _handle = handle;
             _rangeFromPost = Mathf.Max(0f, rangeFromPost);
             _attackDamage = Mathf.Max(0f, attackDamage);
             _attackInterval = Mathf.Max(0.01f, attackInterval);
             _attackDistance = Mathf.Max(0f, attackDistance);
             _moveSpeed = Mathf.Max(0f, moveSpeed);
             _flightHeight = Mathf.Max(0f, flightHeight);
-            _dutyBaseMaxHp = Mathf.Max(1f, dutyBaseMaxHp);
-            _dutyHpBonusPerClanLevelAbove1 = Mathf.Max(0f, dutyHpBonusPerClanLevelAbove1);
-            _clanLevel = Mathf.Clamp(
-                clanLevel,
-                ClanCombatScaling.MinClanLevel,
-                ClanCombatScaling.MaxClanLevel);
-            _maxHp = CalculateDutyMaxHp();
-            _currentHp = _maxHp;
             EnsureHealthBar();
             ResetToPost();
-        }
-
-        /// <summary>
-        /// Updates the clan level used for damage and duty HP without changing base values.
-        /// </summary>
-        public void SetClanLevel(int clanLevel)
-        {
-            int clampedLevel = Mathf.Clamp(
-                clanLevel,
-                ClanCombatScaling.MinClanLevel,
-                ClanCombatScaling.MaxClanLevel);
-            if (clampedLevel == _clanLevel)
-            {
-                return;
-            }
-
-            _clanLevel = clampedLevel;
-            if (_maxHp <= 0f)
-            {
-                return;
-            }
-
-            float ratio = Mathf.Clamp01(_currentHp / _maxHp);
-            _maxHp = CalculateDutyMaxHp();
-            _currentHp = Mathf.Clamp(ratio * _maxHp, 0f, _maxHp);
-            RefreshHealthBar();
-        }
-
-        private float CalculateDutyMaxHp()
-        {
-            return ClanCombatScaling.ScaleDefenderHealth(
-                _dutyBaseMaxHp,
-                _clanLevel,
-                _dutyHpBonusPerClanLevelAbove1);
         }
 
         private void EnsureHealthBar()
@@ -130,13 +87,48 @@ namespace Civilization.World
 
         private void RefreshHealthBar()
         {
-            if (_healthBar == null)
+            if (_healthBar == null || _defense == null ||
+                !_defense.TryGetDefenderHealth(_handle, out GateDefenseSession.HealthSnapshot health))
             {
                 return;
             }
 
-            _healthBar.SetHealth(_currentHp, _maxHp);
+            _healthBar.SetHealth(health.CurrentHp, health.MaxHp);
+            _healthBar.SetKnockedOut(health.IsDown);
             _healthBar.SetVisible(true);
+        }
+
+        /// <summary>
+        /// Refreshes the bar immediately after a clan-level maximum change.
+        /// </summary>
+        public void RefreshFromDefense()
+        {
+            RefreshHealthBar();
+        }
+
+        /// <summary>
+        /// Stops fighting and returns to the post while knocked out.
+        /// </summary>
+        public void NotifyKnockedOut()
+        {
+            _attackCooldownRemaining = 0f;
+            _reachBlockedTarget = null;
+            if (_state == DefenderState.Chasing)
+            {
+                BeginReturn(false);
+            }
+            else if (_state == DefenderState.Idle)
+            {
+                _target = null;
+                ApplyPostPose();
+            }
+
+            RefreshHealthBar();
+        }
+
+        private bool IsKnockedOut()
+        {
+            return _defense == null || _defense.IsDefenderDown(_handle);
         }
 
         /// <summary>
@@ -144,7 +136,7 @@ namespace Civilization.World
         /// </summary>
         public void JoinFight(WildMonster enemy)
         {
-            if (_motion == null || !IsLivingDog(enemy) || _state != DefenderState.Idle)
+            if (_motion == null || IsKnockedOut() || !IsLivingDog(enemy) || _state != DefenderState.Idle)
             {
                 return;
             }
@@ -193,7 +185,33 @@ namespace Civilization.World
 
         private void Update()
         {
-            if (_motion == null || _state == DefenderState.Idle)
+            RefreshHealthBar();
+            if (_motion == null)
+            {
+                return;
+            }
+
+            if (IsKnockedOut())
+            {
+                if (_state == DefenderState.Chasing)
+                {
+                    BeginReturn(false);
+                }
+
+                if (_state == DefenderState.Returning)
+                {
+                    UpdateReturning();
+                }
+                else
+                {
+                    _target = null;
+                    ApplyPostPose();
+                }
+
+                return;
+            }
+
+            if (_state == DefenderState.Idle)
             {
                 return;
             }
@@ -247,10 +265,21 @@ namespace Civilization.World
                 FlatDistance(currentPosition, targetPosition) <= _attackDistance)
             {
                 FaceTarget(targetPosition);
-                float attackDamage = ClanCombatScaling.ScaleDamage(_attackDamage, _clanLevel);
+                float attackDamage = ClanCombatScaling.ScaleDamage(
+                    _attackDamage,
+                    _defense != null ? _defense.ClanLevel : ClanCombatScaling.MinClanLevel);
                 if (_attackCooldownRemaining <= 0f && attackDamage > 0f)
                 {
-                    target.TakeDamage(attackDamage);
+                    if (_defense == null ||
+                        !_defense.TryDefenderAttackDog(_handle, target, attackDamage))
+                    {
+                        if (IsKnockedOut())
+                        {
+                            NotifyKnockedOut();
+                        }
+                        return;
+                    }
+
                     _attackCooldownRemaining = _attackInterval;
                     if (!IsLivingDog(target))
                     {

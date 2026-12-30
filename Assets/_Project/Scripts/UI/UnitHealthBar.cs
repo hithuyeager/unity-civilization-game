@@ -18,12 +18,17 @@ namespace Civilization.UI
         [SerializeField] private Color backgroundColor = new(0f, 0f, 0f, 0.8f);
         [SerializeField] private Color fillColor = new(0.25f, 0.85f, 0.3f, 1f);
         [SerializeField] private Color thresholdColor = new(1f, 0.85f, 0.1f, 1f);
+        [SerializeField] private Color knockedOutBackgroundColor = new(0.32f, 0.04f, 0.04f, 0.95f);
+        [SerializeField] private Color knockedOutFillColor = new(0.75f, 0.16f, 0.12f, 1f);
 
         private static Sprite _sharedWhiteSprite;
 
         private GameObject _barRoot;
         private Transform _fillTransform;
+        private SpriteRenderer _backgroundRenderer;
+        private SpriteRenderer _fillRenderer;
         private SpriteRenderer _thresholdRenderer;
+        private bool _knockedOut;
         private Renderer[] _cachedRenderers;
         private float _currentHp = 1f;
         private float _maxHp = 1f;
@@ -123,6 +128,20 @@ namespace Civilization.UI
             ApplyVisibility();
         }
 
+        /// <summary>
+        /// Changes the bar colours to make a knocked-out defender distinguishable.
+        /// </summary>
+        public void SetKnockedOut(bool knockedOut)
+        {
+            if (_knockedOut == knockedOut)
+            {
+                return;
+            }
+
+            _knockedOut = knockedOut;
+            UpdateColors();
+        }
+
         public void SetCaptureThreshold01(float threshold01)
         {
             _captureThreshold01 = Mathf.Clamp01(threshold01);
@@ -138,11 +157,13 @@ namespace Civilization.UI
             _hasCaptureThreshold = hasCaptureThreshold;
             _captureThreshold01 = Mathf.Clamp01(captureThreshold01);
             _barVisible = true;
+            _knockedOut = false;
 
             CacheRenderers();
             EnsureVisuals();
             _initialized = true;
             UpdateFillVisual();
+            UpdateColors();
             UpdateThresholdVisual();
             ApplyVisibility();
         }
@@ -212,7 +233,13 @@ namespace Civilization.UI
             _barRoot = new GameObject("UnitHealthBar");
             _barRoot.transform.localScale = Vector3.one;
 
-            CreateLayer("Background", backgroundColor, sortingOrder, new Vector3(width, height, 1f), Vector3.zero);
+            GameObject backgroundObject = CreateLayer(
+                "Background",
+                backgroundColor,
+                sortingOrder,
+                new Vector3(width, height, 1f),
+                Vector3.zero);
+            _backgroundRenderer = backgroundObject.GetComponent<SpriteRenderer>();
 
             GameObject fillObject = CreateLayer(
                 "Fill",
@@ -221,6 +248,7 @@ namespace Civilization.UI
                 new Vector3(width, height * 0.72f, 1f),
                 Vector3.zero);
             _fillTransform = fillObject.transform;
+            _fillRenderer = fillObject.GetComponent<SpriteRenderer>();
 
             GameObject thresholdObject = CreateLayer(
                 "Capture Threshold",
@@ -265,6 +293,19 @@ namespace Civilization.UI
                 -width * 0.5f + fillWidth * 0.5f,
                 0f,
                 0f);
+        }
+
+        private void UpdateColors()
+        {
+            if (_backgroundRenderer != null)
+            {
+                _backgroundRenderer.color = _knockedOut ? knockedOutBackgroundColor : backgroundColor;
+            }
+
+            if (_fillRenderer != null)
+            {
+                _fillRenderer.color = _knockedOut ? knockedOutFillColor : fillColor;
+            }
         }
 
         private void UpdateThresholdVisual()
@@ -361,6 +402,8 @@ namespace Civilization.UI
 
             _barRoot = null;
             _fillTransform = null;
+            _backgroundRenderer = null;
+            _fillRenderer = null;
             _thresholdRenderer = null;
         }
     }

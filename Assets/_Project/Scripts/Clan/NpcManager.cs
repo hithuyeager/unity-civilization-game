@@ -45,6 +45,7 @@ namespace Civilization.Clan
 
         private sealed class GuardState
         {
+            public string StableId;
             public NpcData Npc;
             public GameObject NpcObject;
             public Vector3 PostPosition;
@@ -52,8 +53,6 @@ namespace Civilization.Clan
             public WildMonster Target;
             public bool ReturningToPost;
             public float AttackCooldownRemaining;
-            public float CurrentHp;
-            public float MaxHp;
             public UnitHealthBar HealthBar;
         }
 
@@ -63,6 +62,7 @@ namespace Civilization.Clan
         };
 
         private int _nextNpcId = 1;
+        private GateAssignmentManager _gateDefense;
         private LandPurchaseManager _landPurchaseManager;
         private BuildManager _buildManager;
         private PlayerInventory _playerInventory;
@@ -111,6 +111,12 @@ namespace Civilization.Clan
 
         private void Awake()
         {
+            _gateDefense = GetComponent<GateAssignmentManager>();
+            if (_gateDefense == null)
+            {
+                _gateDefense = FindAnyObjectByType<GateAssignmentManager>();
+            }
+
             _landPurchaseManager = FindAnyObjectByType<LandPurchaseManager>();
             _buildManager = GetComponent<BuildManager>();
             _playerMover = FindAnyObjectByType<ThirdPersonLandMover>();
@@ -152,7 +158,13 @@ namespace Civilization.Clan
 
         private void UpdateGuard(GuardState guard, WildMonster[] monsters, float deltaTime)
         {
-            if (!IsLivingGuard(guard))
+            if (!IsGuardPresent(guard))
+            {
+                return;
+            }
+
+            RefreshGuardHealth(guard);
+            if (!IsGuardConscious(guard))
             {
                 return;
             }
@@ -213,14 +225,25 @@ namespace Civilization.Clan
                 float attackDamage = ClanCombatScaling.ScaleDamage(guardAttackDamage, _clanLevel);
                 if (guard.AttackCooldownRemaining <= 0f && attackDamage > 0f)
                 {
-                    target.TakeDamage(attackDamage);
-                    guard.AttackCooldownRemaining = guardAttackInterval;
-                    Debug.Log(
-                        $"Gate guard attacked {target.Data.Species} for {attackDamage} damage.",
-                        guard.NpcObject);
-                    if (!IsLivingDog(target))
+                    DefenderHandle handle = DefenderHandle.ForGuard(guard.StableId);
+                    if (_gateDefense == null ||
+                        !_gateDefense.TryDefenderAttackDog(handle, target, attackDamage))
                     {
-                        BeginGuardReturn(guard);
+                        if (!IsGuardConscious(guard))
+                        {
+                            return;
+                        }
+                    }
+                    else
+                    {
+                        guard.AttackCooldownRemaining = guardAttackInterval;
+                        Debug.Log(
+                            $"Gate guard attacked {target.Data.Species} for {attackDamage} damage.",
+                            guard.NpcObject);
+                        if (!IsLivingDog(target))
+                        {
+                            BeginGuardReturn(guard);
+                        }
                     }
                 }
 
@@ -390,21 +413,32 @@ namespace Civilization.Clan
             return !IsPathBlocked(wallCheckStart, dogPosition);
         }
 
-        private static bool IsLivingGuard(GuardState guard)
+        private static bool IsGuardPresent(GuardState guard)
         {
             return guard != null &&
                    guard.Npc != null &&
                    guard.NpcObject != null;
         }
 
+        private bool IsGuardConscious(GuardState guard)
+        {
+            return IsGuardPresent(guard) &&
+                   _gateDefense != null &&
+                   _gateDefense.TryGetDefenderHealth(
+                       DefenderHandle.ForGuard(guard.StableId),
+                       out GateDefenseSession.HealthSnapshot health) &&
+                   !health.IsDown &&
+                   health.CurrentHp > 0f;
+        }
+
         /// <summary>
-        /// Returns whether at least one stationed guard currently counts as living.
+        /// Returns whether at least one stationed guard is conscious and able to fight.
         /// </summary>
         public bool HasLivingGuard()
         {
             foreach (GuardState guard in _guardStates.Values)
             {
-                if (IsLivingGuard(guard))
+                if (IsGuardConscious(guard))
                 {
                     return true;
                 }
@@ -627,7 +661,7 @@ namespace Civilization.Clan
 
             foreach (GuardState guard in _guardStates.Values)
             {
-                if (!IsLivingGuard(guard) || guard.Target != monster)
+                if (!IsGuardConscious(guard) || guard.Target != monster)
                 {
                     continue;
                 }
@@ -658,7 +692,7 @@ namespace Civilization.Clan
 
             foreach (GuardState guard in _guardStates.Values)
             {
-                if (!IsLivingGuard(guard))
+                if (!IsGuardConscious(guard))
                 {
                     continue;
                 }
@@ -706,7 +740,15 @@ namespace Civilization.Clan
             _clanLevel = clanLevel;
             foreach (GuardState guard in _guardStates.Values)
             {
-                RecalculateGuardMaxHp(guard);
+                if (guard == null || string.IsNullOrEmpty(guard.StableId))
+                {
+                    continue;
+                }
+
+                _gateDefense?.SetDefenderMaxHp(
+                    DefenderHandle.ForGuard(guard.StableId),
+                    CalculateGuardMaxHp());
+                RefreshGuardHealth(guard);
             }
         }
 
@@ -720,44 +762,34 @@ namespace Civilization.Clan
 
         private void EnsureGuardHealth(GuardState guard)
         {
-            if (guard == null)
+            if (guard == null || guard.NpcObject == null)
             {
                 return;
             }
 
-            if (guard.MaxHp <= 0f)
-            {
-                guard.MaxHp = CalculateGuardMaxHp();
-                guard.CurrentHp = guard.MaxHp;
-            }
-
-            if (guard.HealthBar == null && guard.NpcObject != null)
+            if (guard.HealthBar == null)
             {
                 guard.HealthBar = UnitHealthBar.Attach(guard.NpcObject, false, false, 0f);
             }
 
-            if (guard.HealthBar != null)
-            {
-                guard.HealthBar.SetHealth(guard.CurrentHp, guard.MaxHp);
-                guard.HealthBar.SetVisible(true);
-            }
+            RefreshGuardHealth(guard);
         }
 
-        private void RecalculateGuardMaxHp(GuardState guard)
+        private void RefreshGuardHealth(GuardState guard)
         {
-            if (guard == null)
+            if (guard == null ||
+                guard.HealthBar == null ||
+                _gateDefense == null ||
+                !_gateDefense.TryGetDefenderHealth(
+                    DefenderHandle.ForGuard(guard.StableId),
+                    out GateDefenseSession.HealthSnapshot health))
             {
                 return;
             }
 
-            float ratio = guard.MaxHp > 0f ? Mathf.Clamp01(guard.CurrentHp / guard.MaxHp) : 1f;
-            guard.MaxHp = CalculateGuardMaxHp();
-            guard.CurrentHp = Mathf.Clamp(ratio * guard.MaxHp, 0f, guard.MaxHp);
-            if (guard.HealthBar != null)
-            {
-                guard.HealthBar.SetHealth(guard.CurrentHp, guard.MaxHp);
-                guard.HealthBar.SetVisible(true);
-            }
+            guard.HealthBar.SetHealth(health.CurrentHp, health.MaxHp);
+            guard.HealthBar.SetKnockedOut(health.IsDown);
+            guard.HealthBar.SetVisible(true);
         }
 
         /// <summary>
@@ -771,6 +803,7 @@ namespace Civilization.Clan
             }
 
             EnsureClanLevelSubscription();
+            _gateDefense?.RegisterGuardDefender(stableId, CalculateGuardMaxHp());
 
             if (!_guardColliderStates.TryGetValue(stableId, out GuardColliderState colliderState))
             {
@@ -814,6 +847,7 @@ namespace Civilization.Clan
 
             var newGuard = new GuardState
             {
+                StableId = stableId,
                 Npc = npc,
                 NpcObject = npcObject,
                 PostPosition = position,
@@ -824,6 +858,37 @@ namespace Civilization.Clan
             npcObject.transform.SetPositionAndRotation(position, rotation);
             npc.Position = position;
             npc.CurrentJob = "Guarding Gate";
+            return true;
+        }
+
+        /// <summary>
+        /// Stops a knocked-out guard's fight and puts it back at its post.
+        /// </summary>
+        public void NotifyGuardKnockedOut(string stableId)
+        {
+            if (string.IsNullOrWhiteSpace(stableId) ||
+                !_guardStates.TryGetValue(stableId, out GuardState guard) ||
+                !IsGuardPresent(guard))
+            {
+                return;
+            }
+
+            CancelGuardState(guard);
+            SnapGuardToPost(guard);
+            RefreshGuardHealth(guard);
+        }
+
+        internal bool TryGetStationedGuardPosition(string stableId, out Vector3 position)
+        {
+            position = default;
+            if (string.IsNullOrWhiteSpace(stableId) ||
+                !_guardStates.TryGetValue(stableId, out GuardState guard) ||
+                !IsGuardPresent(guard))
+            {
+                return false;
+            }
+
+            position = guard.NpcObject.transform.position;
             return true;
         }
 

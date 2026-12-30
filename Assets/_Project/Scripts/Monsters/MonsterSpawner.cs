@@ -46,6 +46,8 @@ namespace Civilization.Monsters
         [SerializeField, Min(0f)] private float dogGiveUpRange = 18f;
         [SerializeField, Min(0f)] private float dogChaseSpeedMultiplier = 1.8f;
         [SerializeField, Min(0f)] private float dogAttackCooldownSeconds = 0.6f;
+        [SerializeField, Min(0f)] private float dogDefenderAttackDamage = 5f;
+        [SerializeField, Min(0.01f)] private float dogDefenderAttackIntervalSeconds = 1.5f;
 
         private readonly List<PendingHorseRespawn> _pendingHorseRespawns = new();
         private HexGridManager _gridManager;
@@ -292,7 +294,9 @@ namespace Civilization.Monsters
                 dogChaseRange,
                 dogGiveUpRange,
                 dogChaseSpeedMultiplier,
-                dogAttackCooldownSeconds);
+                dogAttackCooldownSeconds,
+                dogDefenderAttackDamage,
+                dogDefenderAttackIntervalSeconds);
             return monster;
         }
 
