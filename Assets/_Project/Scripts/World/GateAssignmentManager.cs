@@ -24,6 +24,13 @@ namespace Civilization.World
         [SerializeField, Min(0.5f)] private float bossMaxDepth = 2.4f;
         [SerializeField, Min(0.02f)] private float minimumBossScale = 0.15f;
         [SerializeField, Min(0f)] private float bossClearance = 0.25f;
+        [Header("Gate boss combat")]
+        [SerializeField, Min(0f)] private float bossFightRange = 15f;
+        [SerializeField, Min(0f)] private float bossFightDamage = 15f;
+        [SerializeField, Min(0.01f)] private float bossFightAttackInterval = 2f;
+        [SerializeField, Min(0f)] private float bossFightAttackDistance = 3f;
+        [SerializeField, Min(0f)] private float bossFightMoveSpeed = 6f;
+        [SerializeField, Min(0f)] private float bossFightHeight = 4f;
 
         private readonly HashSet<string> _stationedGuardIds = new(StringComparer.Ordinal);
         private readonly Collider[] _obstacleResults = new Collider[128];
@@ -36,9 +43,10 @@ namespace Civilization.World
         private SimpleFollowCamera _followCamera;
         private Transform _stationRoot;
         private GameObject _bossDisplay;
-        private Renderer[] _bossDisplayRenderers = Array.Empty<Renderer>();
+        private GateBossDefender _bossDefender;
+        private Bounds _bossDisplayLocalBounds;
+        private bool _hasBossDisplayLocalBounds;
         private string _bossDisplayId = "";
-        private Vector3 _bossDisplayBaseScale = Vector3.one;
         private bool _restored;
         private bool _panelOpen;
         private bool _previousCursorVisible;
@@ -125,6 +133,10 @@ namespace Civilization.World
         private void OnDisable()
         {
             ClosePanel();
+            if (_bossDefender != null)
+            {
+                _bossDefender.CancelFight();
+            }
         }
 
         private void Update()
@@ -160,10 +172,39 @@ namespace Civilization.World
 
             bool frameChanged = hasFrame && HasFrameChanged(frame);
             bool layoutCheckDue = Time.unscaledTime >= _nextBossLayoutTime;
+            if (!hasFrame && _bossDefender != null)
+            {
+                _bossDefender.CancelFight();
+            }
+
             if (frameChanged || layoutCheckDue)
             {
                 SynchronizeStations(state, frame, hasFrame, frameChanged);
             }
+
+            UpdateBossFight();
+        }
+
+        private void UpdateBossFight()
+        {
+            if (_bossDefender == null)
+            {
+                return;
+            }
+
+            if (GuardCount <= 0)
+            {
+                _bossDefender.CancelFight();
+                return;
+            }
+
+            WildMonster target = _bossDefender.Target;
+            if (target != null && !_npcManager.IsGuardTargeting(target))
+            {
+                _bossDefender.EndFight();
+            }
+
+            _npcManager.ForEachGuardTarget(_bossDefender.JoinFight);
         }
 
         /// <summary>
@@ -374,22 +415,44 @@ namespace Civilization.World
             if (_bossDisplay == null || _bossDisplayId != desiredBossId)
             {
                 ClearBossDisplay();
+                GameObject postObject = new("Gate Boss Post");
+                Transform postTransform = postObject.transform;
+                postTransform.SetParent(_stationRoot, false);
+                postTransform.localPosition = Vector3.zero;
+                postTransform.localRotation = Quaternion.identity;
+                postTransform.localScale = Vector3.one;
+
+                GameObject motionObject = new("Motion");
+                Transform motionTransform = motionObject.transform;
+                motionTransform.SetParent(postTransform, false);
+                motionTransform.localPosition = Vector3.zero;
+                motionTransform.localRotation = Quaternion.identity;
+                motionTransform.localScale = Vector3.one;
+
                 if (!_bossSpawner.TryCreateCapturedBossDisplay(
                         desiredBossId,
-                        _stationRoot,
-                        out _bossDisplay))
+                        motionTransform,
+                        out GameObject visual))
                 {
+                    Destroy(postObject);
                     Debug.LogError(
                         $"Could not create a gate display for captured boss '{desiredBossId}'.",
                         this);
                     return;
                 }
 
+                _bossDisplay = postObject;
                 _bossDisplayId = desiredBossId;
-                _bossDisplayBaseScale = _bossDisplay.transform.localScale;
-                _bossDisplayRenderers = _bossDisplay.GetComponentsInChildren<Renderer>(false);
-                _bossDisplay.transform.localPosition = Vector3.zero;
-                _bossDisplay.transform.localRotation = Quaternion.identity;
+                _hasBossDisplayLocalBounds = TryCacheBossLocalBounds(visual);
+                _bossDefender = postObject.AddComponent<GateBossDefender>();
+                _bossDefender.Initialize(
+                    motionTransform,
+                    bossFightRange,
+                    bossFightDamage,
+                    bossFightAttackInterval,
+                    bossFightAttackDistance,
+                    bossFightMoveSpeed,
+                    bossFightHeight);
                 created = true;
             }
 
@@ -405,6 +468,7 @@ namespace Civilization.World
 
             if (!_landPurchaseManager.TryGetGateHexes(out HexCoord innerHex, out _))
             {
+                CancelBossFight();
                 _bossDisplay.SetActive(false);
                 return;
             }
@@ -418,10 +482,11 @@ namespace Civilization.World
                 return;
             }
 
+            CancelBossFight();
             _bossDisplay.SetActive(true);
             _bossDisplay.transform.localPosition = Vector3.zero;
             _bossDisplay.transform.localRotation = Quaternion.identity;
-            _bossDisplay.transform.localScale = _bossDisplayBaseScale;
+            _bossDisplay.transform.localScale = Vector3.one;
             if (!TryCalculateBossBounds(out Bounds baseBounds) ||
                 baseBounds.size.x <= 0.001f ||
                 baseBounds.size.y <= 0.001f ||
@@ -450,7 +515,7 @@ namespace Civilization.World
                 float scale = scaleStep == 13
                     ? minimumScale
                     : Mathf.Max(minimumScale, desiredScale * Mathf.Pow(0.82f, scaleStep));
-                _bossDisplay.transform.localScale = _bossDisplayBaseScale * scale;
+                _bossDisplay.transform.localScale = Vector3.one * scale;
                 _bossDisplay.transform.localRotation = outwardRotation;
                 _bossDisplay.transform.localPosition = Vector3.zero;
                 if (!TryCalculateBossBounds(out Bounds originBounds))
@@ -603,18 +668,20 @@ namespace Civilization.World
             return false;
         }
 
-        private bool TryCalculateBossBounds(out Bounds bounds)
+        private bool TryCacheBossLocalBounds(GameObject visual)
         {
-            bounds = default;
-            if (_bossDisplayRenderers == null)
+            if (_bossDisplay == null || visual == null)
             {
                 return false;
             }
 
+            Renderer[] renderers = visual.GetComponentsInChildren<Renderer>(false);
+            Transform postTransform = _bossDisplay.transform;
             bool hasBounds = false;
-            for (int i = 0; i < _bossDisplayRenderers.Length; i++)
+            Bounds localBounds = default;
+            for (int i = 0; i < renderers.Length; i++)
             {
-                Renderer renderer = _bossDisplayRenderers[i];
+                Renderer renderer = renderers[i];
                 if (renderer == null ||
                     !renderer.enabled ||
                     !renderer.gameObject.activeInHierarchy)
@@ -622,18 +689,72 @@ namespace Civilization.World
                     continue;
                 }
 
+                Bounds rendererBounds = renderer.bounds;
+                Vector3 min = rendererBounds.min;
+                Vector3 max = rendererBounds.max;
+                for (int cornerIndex = 0; cornerIndex < 8; cornerIndex++)
+                {
+                    Vector3 corner = new(
+                        (cornerIndex & 1) == 0 ? min.x : max.x,
+                        (cornerIndex & 2) == 0 ? min.y : max.y,
+                        (cornerIndex & 4) == 0 ? min.z : max.z);
+                    Vector3 localCorner = postTransform.InverseTransformPoint(corner);
+                    if (!hasBounds)
+                    {
+                        localBounds = new Bounds(localCorner, Vector3.zero);
+                        hasBounds = true;
+                    }
+                    else
+                    {
+                        localBounds.Encapsulate(localCorner);
+                    }
+                }
+            }
+
+            _bossDisplayLocalBounds = localBounds;
+            return hasBounds;
+        }
+
+        private bool TryCalculateBossBounds(out Bounds bounds)
+        {
+            bounds = default;
+            if (!_hasBossDisplayLocalBounds || _bossDisplay == null)
+            {
+                return false;
+            }
+
+            Transform postTransform = _bossDisplay.transform;
+            Bounds localBounds = _bossDisplayLocalBounds;
+            Vector3 localMin = localBounds.min;
+            Vector3 localMax = localBounds.max;
+            bool hasBounds = false;
+            for (int cornerIndex = 0; cornerIndex < 8; cornerIndex++)
+            {
+                Vector3 corner = new(
+                    (cornerIndex & 1) == 0 ? localMin.x : localMax.x,
+                    (cornerIndex & 2) == 0 ? localMin.y : localMax.y,
+                    (cornerIndex & 4) == 0 ? localMin.z : localMax.z);
+                Vector3 worldCorner = postTransform.TransformPoint(corner);
                 if (!hasBounds)
                 {
-                    bounds = renderer.bounds;
+                    bounds = new Bounds(worldCorner, Vector3.zero);
                     hasBounds = true;
                 }
                 else
                 {
-                    bounds.Encapsulate(renderer.bounds);
+                    bounds.Encapsulate(worldCorner);
                 }
             }
 
             return hasBounds;
+        }
+
+        private void CancelBossFight()
+        {
+            if (_bossDefender != null)
+            {
+                _bossDefender.CancelFight();
+            }
         }
 
         private bool PruneInvalidAssignments(GameState state)
@@ -696,6 +817,7 @@ namespace Civilization.World
 
         private void ClearBossDisplay()
         {
+            CancelBossFight();
             if (_bossDisplay != null)
             {
                 _bossDisplay.SetActive(false);
@@ -703,7 +825,9 @@ namespace Civilization.World
             }
 
             _bossDisplay = null;
-            _bossDisplayRenderers = Array.Empty<Renderer>();
+            _bossDefender = null;
+            _hasBossDisplayLocalBounds = false;
+            _bossDisplayLocalBounds = default;
             _bossDisplayId = "";
         }
 

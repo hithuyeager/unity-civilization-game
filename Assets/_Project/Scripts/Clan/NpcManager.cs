@@ -533,6 +533,74 @@ namespace Civilization.Clan
         }
 
         /// <summary>
+        /// Returns whether any stationed guard is currently holding the specified Dog target within its range and clear path.
+        /// </summary>
+        public bool IsGuardTargeting(WildMonster monster)
+        {
+            if (!IsLivingDog(monster))
+            {
+                return false;
+            }
+
+            foreach (GuardState guard in _guardStates.Values)
+            {
+                if (guard == null || guard.Target != monster)
+                {
+                    continue;
+                }
+
+                Vector3 guardPosition = guard.NpcObject != null
+                    ? guard.NpcObject.transform.position
+                    : guard.PostPosition;
+                Vector3 targetPosition = monster.transform.position;
+                if (!IsBeyondLeash(guard, targetPosition) &&
+                    !IsPathBlocked(guardPosition, targetPosition))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Invokes the visitor for each Dog currently held as a valid target by a stationed guard.
+        /// </summary>
+        public void ForEachGuardTarget(Action<WildMonster> visitor)
+        {
+            if (visitor == null)
+            {
+                return;
+            }
+
+            foreach (GuardState guard in _guardStates.Values)
+            {
+                if (guard == null)
+                {
+                    continue;
+                }
+
+                WildMonster target = guard.Target;
+                if (!IsLivingDog(target))
+                {
+                    continue;
+                }
+
+                Vector3 guardPosition = guard.NpcObject != null
+                    ? guard.NpcObject.transform.position
+                    : guard.PostPosition;
+                Vector3 targetPosition = target.transform.position;
+                if (IsBeyondLeash(guard, targetPosition) ||
+                    IsPathBlocked(guardPosition, targetPosition))
+                {
+                    continue;
+                }
+
+                visitor(target);
+            }
+        }
+
+        /// <summary>
         /// Moves a male NPC to its gate station and makes it non-blocking.
         /// </summary>
         public bool StationMale(string stableId, Vector3 position, Quaternion rotation)
