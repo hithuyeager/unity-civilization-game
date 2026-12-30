@@ -15,6 +15,15 @@ namespace Civilization.Player
 
         private float _yaw;
         private Vector3 _currentVelocity;
+        private bool _pointerInputBlocked;
+
+        /// <summary>
+        /// Prevents mouse look while a clickable UI panel owns the pointer.
+        /// </summary>
+        public void SetPointerInputBlocked(bool blocked)
+        {
+            _pointerInputBlocked = blocked;
+        }
 
         private void LateUpdate()
         {
@@ -24,7 +33,7 @@ namespace Civilization.Player
             }
 
             Mouse mouse = Mouse.current;
-            if (mouse != null && mouse.rightButton.isPressed)
+            if (!_pointerInputBlocked && mouse != null && mouse.rightButton.isPressed)
             {
                 _yaw += mouse.delta.ReadValue().x * yawSpeed * Time.deltaTime;
             }

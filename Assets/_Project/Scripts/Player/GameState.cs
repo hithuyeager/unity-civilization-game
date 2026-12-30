@@ -23,6 +23,13 @@ namespace Civilization.Player
     }
 
     [Serializable]
+    public sealed class NpcIdentityRecord
+    {
+        public string StableId;
+        public Vector3 HousePosition;
+    }
+
+    [Serializable]
     public struct WallDamageEntry
     {
         public HexCoord Hex;
@@ -36,6 +43,7 @@ namespace Civilization.Player
         public List<InventoryStack> Inventory = new();
         public List<HexCoord> OwnedHexes = new();
         public List<Vector3> NpcHousePositions = new();
+        public List<NpcIdentityRecord> NpcIdentities = new();
         public Vector3 HomePosition;
         public bool HasHome;
         public bool HasStable;
@@ -49,6 +57,8 @@ namespace Civilization.Player
         public bool HasGate;
         public HexCoord GateHex;
         public int GateEdgeIndex;
+        public List<string> GateGuardNpcIds = new();
+        public string GateBossId = "";
 
         public int Currency;
 
@@ -317,6 +327,73 @@ namespace Civilization.Player
             return ClearBossRespawnInternal(bossId);
         }
 
+        /// <summary>
+        /// Assigns one existing male NPC to the gate when fewer than two guards are assigned.
+        /// </summary>
+        public bool AssignGateGuard(string stableId)
+        {
+            EnsureInitialized();
+            string trimmedId = stableId?.Trim();
+            if (string.IsNullOrEmpty(trimmedId) ||
+                GateGuardNpcIds.Count >= 2 ||
+                GateGuardNpcIds.Contains(trimmedId) ||
+                !HasNpcIdentity(trimmedId))
+            {
+                return false;
+            }
+
+            GateGuardNpcIds.Add(trimmedId);
+            return true;
+        }
+
+        /// <summary>
+        /// Removes a male NPC from the gate guard assignment.
+        /// </summary>
+        public bool RemoveGateGuard(string stableId)
+        {
+            EnsureInitialized();
+            string trimmedId = stableId?.Trim();
+            if (string.IsNullOrEmpty(trimmedId))
+            {
+                return false;
+            }
+
+            return GateGuardNpcIds.Remove(trimmedId);
+        }
+
+        /// <summary>
+        /// Assigns one captured boss to the gate when no other boss is assigned.
+        /// </summary>
+        public bool AssignGateBoss(string bossId)
+        {
+            EnsureInitialized();
+            string trimmedId = bossId?.Trim();
+            if (string.IsNullOrEmpty(trimmedId) ||
+                !string.IsNullOrEmpty(GateBossId) ||
+                !IsBossCaptured(trimmedId))
+            {
+                return false;
+            }
+
+            GateBossId = trimmedId;
+            return true;
+        }
+
+        /// <summary>
+        /// Removes the assigned gate boss, if any.
+        /// </summary>
+        public bool ClearGateBoss()
+        {
+            EnsureInitialized();
+            if (string.IsNullOrEmpty(GateBossId))
+            {
+                return false;
+            }
+
+            GateBossId = string.Empty;
+            return true;
+        }
+
         internal void EnsureInitialized()
         {
             if (Inventory == null)
@@ -332,6 +409,21 @@ namespace Civilization.Player
             if (NpcHousePositions == null)
             {
                 NpcHousePositions = new List<Vector3>();
+            }
+
+            if (NpcIdentities == null)
+            {
+                NpcIdentities = new List<NpcIdentityRecord>();
+            }
+
+            if (GateGuardNpcIds == null)
+            {
+                GateGuardNpcIds = new List<string>();
+            }
+
+            if (GateBossId == null)
+            {
+                GateBossId = string.Empty;
             }
 
             if (OwnedHorses == null)
@@ -350,6 +442,8 @@ namespace Civilization.Player
             }
 
             NormalizeBossState();
+            NormalizeNpcIdentities();
+            NormalizeGateAssignments();
 
             if (WallDamage == null)
             {
@@ -438,6 +532,77 @@ namespace Civilization.Player
 
             BossRespawns.Clear();
             BossRespawns.AddRange(normalizedRespawns);
+        }
+
+        private void NormalizeNpcIdentities()
+        {
+            var seenIds = new HashSet<string>(StringComparer.Ordinal);
+            var seenHouses = new HashSet<Vector3>();
+            var normalized = new List<NpcIdentityRecord>(NpcIdentities.Count);
+            for (int i = 0; i < NpcIdentities.Count; i++)
+            {
+                NpcIdentityRecord record = NpcIdentities[i];
+                string stableId = record?.StableId?.Trim();
+                if (string.IsNullOrEmpty(stableId) ||
+                    !IsFinite(record.HousePosition) ||
+                    !seenIds.Add(stableId) ||
+                    !seenHouses.Add(record.HousePosition))
+                {
+                    continue;
+                }
+
+                normalized.Add(new NpcIdentityRecord
+                {
+                    StableId = stableId,
+                    HousePosition = record.HousePosition
+                });
+            }
+
+            NpcIdentities.Clear();
+            NpcIdentities.AddRange(normalized);
+        }
+
+        private void NormalizeGateAssignments()
+        {
+            var normalizedGuards = new List<string>(2);
+            for (int i = 0; i < GateGuardNpcIds.Count && normalizedGuards.Count < 2; i++)
+            {
+                string stableId = GateGuardNpcIds[i]?.Trim();
+                if (string.IsNullOrEmpty(stableId) ||
+                    normalizedGuards.Contains(stableId) ||
+                    !HasNpcIdentity(stableId))
+                {
+                    continue;
+                }
+
+                normalizedGuards.Add(stableId);
+            }
+
+            GateGuardNpcIds.Clear();
+            GateGuardNpcIds.AddRange(normalizedGuards);
+
+            string bossId = GateBossId?.Trim() ?? string.Empty;
+            GateBossId = !string.IsNullOrEmpty(bossId) && IsBossCaptured(bossId)
+                ? bossId
+                : string.Empty;
+        }
+
+        private bool HasNpcIdentity(string stableId)
+        {
+            for (int i = 0; i < NpcIdentities.Count; i++)
+            {
+                if (NpcIdentities[i].StableId == stableId)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static bool IsFinite(Vector3 value)
+        {
+            return IsFinite(value.x) && IsFinite(value.y) && IsFinite(value.z);
         }
 
         private static void ValidateFinite(float value, string parameterName)

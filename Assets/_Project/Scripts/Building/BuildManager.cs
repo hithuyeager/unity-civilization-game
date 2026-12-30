@@ -247,8 +247,9 @@ namespace Civilization.Building
 
         /// <summary>
         /// Recreates NPC houses and NPC pairs from saved positions without charging resources.
+        /// Returns whether the persisted male NPC identities changed.
         /// </summary>
-        public void RestoreNpcHousesFromState(GameState gameState)
+        public bool RestoreNpcHousesFromState(GameState gameState)
         {
             if (gameState == null)
             {
@@ -260,7 +261,7 @@ namespace Civilization.Building
             if (npcManager == null)
             {
                 Debug.LogError("Cannot restore NPC houses without an NpcManager reference.", this);
-                return;
+                return false;
             }
 
             npcManager.ClearNpcs();
@@ -287,7 +288,26 @@ namespace Civilization.Building
             }
 
             gameState.EnsureInitialized();
+            var savedIdentitiesByHouse = new Dictionary<Vector3, string>();
+            var savedHousePositions = new HashSet<Vector3>();
+            for (int i = 0; i < gameState.NpcIdentities.Count; i++)
+            {
+                NpcIdentityRecord record = gameState.NpcIdentities[i];
+                if (record == null ||
+                    string.IsNullOrWhiteSpace(record.StableId) ||
+                    !IsFinite(record.HousePosition) ||
+                    !savedHousePositions.Add(record.HousePosition))
+                {
+                    continue;
+                }
+
+                savedIdentitiesByHouse[record.HousePosition] = record.StableId.Trim();
+            }
+
             var uniquePositions = new HashSet<Vector3>();
+            var usedStableIds = new HashSet<string>(System.StringComparer.Ordinal);
+            var restoredIdentities = new List<NpcIdentityRecord>();
+            bool identitiesChanged = false;
             int restoreLimit = Mathf.Clamp(gameState.ClanLevel, 1, 3);
             foreach (Vector3 savedPosition in gameState.NpcHousePositions)
             {
@@ -298,10 +318,30 @@ namespace Civilization.Building
                     continue;
                 }
 
+                string stableId = null;
+                if (savedIdentitiesByHouse.TryGetValue(savedPosition, out string savedStableId) &&
+                    usedStableIds.Add(savedStableId))
+                {
+                    stableId = savedStableId;
+                }
+                else
+                {
+                    identitiesChanged = true;
+                }
+
                 Quaternion rotation = Quaternion.identity;
                 GameObject houseObject = CreateNpcHouseObject(savedPosition, rotation);
                 AddBuildingData(BuildingType.NpcHouse, houseObject.transform);
-                npcManager.SpawnNpcsForHouse(savedPosition, gameState.OwnerId);
+                string assignedStableId = npcManager.SpawnNpcsForHouse(
+                    savedPosition,
+                    gameState.OwnerId,
+                    stableId);
+                usedStableIds.Add(assignedStableId);
+                restoredIdentities.Add(new NpcIdentityRecord
+                {
+                    StableId = assignedStableId,
+                    HousePosition = savedPosition
+                });
             }
 
             gameState.NpcHousePositions.Clear();
@@ -313,6 +353,34 @@ namespace Civilization.Building
                     gameState.NpcHousePositions.Add(building.Position);
                 }
             }
+
+            if (restoredIdentities.Count != gameState.NpcIdentities.Count)
+            {
+                identitiesChanged = true;
+            }
+            else
+            {
+                for (int i = 0; i < restoredIdentities.Count; i++)
+                {
+                    NpcIdentityRecord existing = gameState.NpcIdentities[i];
+                    NpcIdentityRecord restored = restoredIdentities[i];
+                    if (existing == null ||
+                        existing.StableId != restored.StableId ||
+                        existing.HousePosition != restored.HousePosition)
+                    {
+                        identitiesChanged = true;
+                        break;
+                    }
+                }
+            }
+
+            if (identitiesChanged)
+            {
+                gameState.NpcIdentities.Clear();
+                gameState.NpcIdentities.AddRange(restoredIdentities);
+            }
+
+            return identitiesChanged;
         }
 
         /// <summary>
@@ -594,7 +662,13 @@ namespace Civilization.Building
             GameObject houseObject = CreateNpcHouseObject(position, rotation);
 
             AddBuildingData(BuildingType.NpcHouse, houseObject.transform);
-            npcManager.SpawnNpcsForHouse(position, playerMover.State.OwnerId);
+            playerMover.State.EnsureInitialized();
+            string maleStableId = npcManager.SpawnNpcsForHouse(position, playerMover.State.OwnerId);
+            playerMover.State.NpcIdentities.Add(new NpcIdentityRecord
+            {
+                StableId = maleStableId,
+                HousePosition = position
+            });
             if (!playerMover.State.NpcHousePositions.Contains(position))
             {
                 playerMover.State.NpcHousePositions.Add(position);

@@ -270,6 +270,44 @@ namespace Civilization.Monsters
             return false;
         }
 
+        /// <summary>
+        /// Creates a stationary visual for a captured boss without registering it as a wild boss.
+        /// The visual has no active behaviours or colliders and never affects respawn state.
+        /// </summary>
+        public bool TryCreateCapturedBossDisplay(string bossId, Transform parent, out GameObject display)
+        {
+            display = null;
+            if (!TryGetDefinition(bossId, out BossDefinition definition))
+            {
+                return false;
+            }
+
+            BossSpawnEntry entry = FindEntry(definition.Id);
+            if (entry?.Prefab == null)
+            {
+                return false;
+            }
+
+            display = Instantiate(entry.Prefab, parent, false);
+            display.name = $"{GetDisplayName(definition)} Gate Display";
+            display.SetActive(false);
+
+            MonoBehaviour[] behaviours = display.GetComponentsInChildren<MonoBehaviour>(true);
+            for (int i = 0; i < behaviours.Length; i++)
+            {
+                behaviours[i].enabled = false;
+            }
+
+            Collider[] colliders = display.GetComponentsInChildren<Collider>(true);
+            for (int i = 0; i < colliders.Length; i++)
+            {
+                colliders[i].enabled = false;
+            }
+
+            display.SetActive(true);
+            return true;
+        }
+
         private bool TrySpawnBoss(BossDefinition definition, bool logFailure, out Boss boss)
         {
             boss = null;

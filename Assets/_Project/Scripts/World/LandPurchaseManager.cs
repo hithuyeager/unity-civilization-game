@@ -340,6 +340,48 @@ namespace Civilization.World
         }
 
         /// <summary>
+        /// Gets the gate's world midpoint, wall direction, outward direction and opening width.
+        /// Geometry remains available for a destroyed gate at the same edge.
+        /// </summary>
+        public bool TryGetGateFrame(
+            out Vector3 midpoint,
+            out Vector3 alongWall,
+            out Vector3 outward,
+            out float clearWidth)
+        {
+            if (!_hasGate || !_segments.TryGetValue(_gateKey, out PerimeterSegment segment))
+            {
+                midpoint = default;
+                alongWall = default;
+                outward = default;
+                clearWidth = 0f;
+                return false;
+            }
+
+            midpoint = segment.Midpoint;
+            Vector3 direction = segment.End - segment.Start;
+            direction.y = 0f;
+            alongWall = direction.sqrMagnitude > 0.000001f
+                ? direction.normalized
+                : Vector3.right;
+            outward = segment.Outward;
+            outward.y = 0f;
+            outward = outward.sqrMagnitude > 0.000001f
+                ? outward.normalized
+                : Vector3.forward;
+            clearWidth = Mathf.Min(GateWidth, direction.magnitude * 0.5f);
+            return true;
+        }
+
+        /// <summary>
+        /// Returns whether a collider belongs to an intact perimeter wall or gate segment.
+        /// </summary>
+        public bool IsPerimeterCollider(Collider collider)
+        {
+            return collider != null && _perimeterColliders.Contains(collider);
+        }
+
+        /// <summary>
         /// Gets the owned and unowned hexes sharing the territory gate's edge.
         /// </summary>
         public bool TryGetGateHexes(out HexCoord inner, out HexCoord outer)

@@ -1,3 +1,4 @@
+using Civilization.Clan;
 using Civilization.Core;
 using Civilization.Monsters;
 using Civilization.Player;
@@ -24,6 +25,7 @@ namespace Civilization.UI
         private GameState _state;
         private PlayerGatherer _playerGatherer;
         private LandPurchaseManager _landPurchaseManager;
+        private GateAssignmentManager _gateAssignmentManager;
         private GUIStyle _readoutStyle;
         private float _health;
         private float _maxHealth;
@@ -58,6 +60,7 @@ namespace Civilization.UI
             _state = playerMover.State;
             _playerGatherer = playerMover.GetComponent<PlayerGatherer>();
             _landPurchaseManager = FindAnyObjectByType<LandPurchaseManager>();
+            _gateAssignmentManager = playerMover.GetComponent<GateAssignmentManager>();
             if (buildManager == null)
             {
                 buildManager = playerMover.GetComponent<Civilization.Building.BuildManager>();
@@ -215,6 +218,7 @@ namespace Civilization.UI
             DrawWallStatus();
             DrawInventory();
             DrawInventoryPanel();
+            DrawGatePrompt();
 
             if (_state != null)
             {
@@ -261,9 +265,9 @@ namespace Civilization.UI
 
             if (_helpVisible)
             {
-                Rect helpRect = new Rect(Screen.width - 330f, 20f, 310f, 326f);
+                Rect helpRect = new Rect(Screen.width - 330f, 20f, 310f, 348f);
                 GUI.Box(helpRect, "Controls (H to close)");
-                GUI.Label(new Rect(helpRect.x + 12f, helpRect.y + 32f, 286f, 272f),
+                GUI.Label(new Rect(helpRect.x + 12f, helpRect.y + 32f, 286f, 294f),
                     "B - Place Home\n" +
                     "L - Buy hex at player position\n" +
                     "U - Upgrade clan\n" +
@@ -278,6 +282,7 @@ namespace Civilization.UI
                     "R - Repair nearby wall or gate\n" +
                     "T - Teleport Home\n" +
                     "F - Restore near Home\n" +
+                    "P - Gate assignments (near gate)\n" +
                     "I - Inventory",
                     _readoutStyle);
             }
@@ -305,6 +310,8 @@ namespace Civilization.UI
                     _bossDefeatedMessage,
                     _readoutStyle);
             }
+
+            DrawGateAssignmentPanel();
         }
 
         private void DrawWallStatus()
@@ -462,6 +469,176 @@ namespace Civilization.UI
             {
                 GUI.Label(new Rect(labelX, labelY, labelWidth, 22f), bossLines[i], _readoutStyle);
                 labelY += 22f;
+            }
+        }
+
+        private void DrawGatePrompt()
+        {
+            if (_gateAssignmentManager == null || !_gateAssignmentManager.IsNearGate)
+            {
+                return;
+            }
+
+            string prompt = _gateAssignmentManager.IsPanelOpen
+                ? "P - Close gate assignments"
+                : "P - Gate assignments";
+            GUI.Label(
+                new Rect(Screen.width * 0.5f - 180f, Screen.height - 108f, 360f, 24f),
+                prompt,
+                _readoutStyle);
+        }
+
+        private void DrawGateAssignmentPanel()
+        {
+            if (_gateAssignmentManager == null || !_gateAssignmentManager.IsPanelOpen)
+            {
+                return;
+            }
+
+            IReadOnlyList<NpcData> males = _gateAssignmentManager.Npcs;
+            var bosses = new List<BossDefinition>();
+            var shownBossIds = new HashSet<string>();
+            if (_state != null && _state.CapturedBossIds != null && bossSpawner != null)
+            {
+                for (int i = 0; i < _state.CapturedBossIds.Count; i++)
+                {
+                    string bossId = _state.CapturedBossIds[i];
+                    if (string.IsNullOrWhiteSpace(bossId) ||
+                        !shownBossIds.Add(bossId) ||
+                        !bossSpawner.TryGetDefinition(bossId, out BossDefinition definition))
+                    {
+                        continue;
+                    }
+
+                    bosses.Add(definition);
+                }
+            }
+
+            int maleRows = 0;
+            for (int i = 0; i < males.Count; i++)
+            {
+                if (males[i] != null && !males[i].IsFemale && !string.IsNullOrWhiteSpace(males[i].StableId))
+                {
+                    maleRows++;
+                }
+            }
+
+            int bossRows = bosses.Count;
+            const float width = 420f;
+            float height = 100f + (Mathf.Max(1, maleRows) + Mathf.Max(1, bossRows)) * 28f;
+            Rect panel = new Rect(Screen.width * 0.5f - width * 0.5f, 96f, width, height);
+            GUI.Box(panel, "Gate Assignments (P to close)");
+
+            float labelX = panel.x + 16f;
+            float buttonX = panel.x + width - 122f;
+            float rowY = panel.y + 30f;
+            float rowWidth = width - 32f;
+
+            GUI.Label(
+                new Rect(labelX, rowY, rowWidth, 24f),
+                $"Guards: {_gateAssignmentManager.GuardCount}/2",
+                _readoutStyle);
+            rowY += 26f;
+
+            if (maleRows == 0)
+            {
+                GUI.Label(new Rect(labelX, rowY, rowWidth, 24f), "No male NPCs", _readoutStyle);
+                rowY += 28f;
+            }
+            else
+            {
+                for (int i = 0; i < males.Count; i++)
+                {
+                    NpcData male = males[i];
+                    if (male == null || male.IsFemale || string.IsNullOrWhiteSpace(male.StableId))
+                    {
+                        continue;
+                    }
+
+                    string stableId = male.StableId;
+                    bool assigned = _gateAssignmentManager.IsGuardAssigned(stableId);
+                    GUI.Label(new Rect(labelX, rowY, buttonX - labelX - 8f, 24f), male.Name, _readoutStyle);
+                    if (assigned)
+                    {
+                        if (GUI.Button(new Rect(buttonX, rowY, 106f, 24f), "Remove"))
+                        {
+                            _gateAssignmentManager.RemoveGuard(stableId);
+                        }
+                    }
+                    else if (_gateAssignmentManager.GuardCount < 2)
+                    {
+                        if (GUI.Button(new Rect(buttonX, rowY, 106f, 24f), "Assign"))
+                        {
+                            _gateAssignmentManager.AssignGuard(stableId);
+                        }
+                    }
+                    else
+                    {
+                        GUI.enabled = false;
+                        GUI.Button(new Rect(buttonX, rowY, 106f, 24f), "Full");
+                        GUI.enabled = true;
+                    }
+
+                    rowY += 28f;
+                }
+            }
+
+            rowY += 8f;
+            string assignedBossId = _gateAssignmentManager.AssignedBossId;
+            string assignedBossName = "none";
+            if (!string.IsNullOrEmpty(assignedBossId))
+            {
+                assignedBossName = assignedBossId;
+                if (bossSpawner != null &&
+                    bossSpawner.TryGetDefinition(assignedBossId, out BossDefinition assignedBoss))
+                {
+                    assignedBossName = string.IsNullOrWhiteSpace(assignedBoss.DisplayName)
+                        ? assignedBoss.Id
+                        : assignedBoss.DisplayName;
+                }
+            }
+            GUI.Label(
+                new Rect(labelX, rowY, rowWidth, 24f),
+                $"Boss: {assignedBossName}",
+                _readoutStyle);
+            rowY += 26f;
+
+            if (bosses.Count == 0)
+            {
+                GUI.Label(new Rect(labelX, rowY, rowWidth, 24f), "No captured bosses", _readoutStyle);
+            }
+            else
+            {
+                for (int i = 0; i < bosses.Count; i++)
+                {
+                    BossDefinition boss = bosses[i];
+                    string bossId = boss.Id;
+                    string displayName = string.IsNullOrWhiteSpace(boss.DisplayName) ? bossId : boss.DisplayName;
+                    bool assigned = _gateAssignmentManager.AssignedBossId == bossId;
+                    GUI.Label(new Rect(labelX, rowY, buttonX - labelX - 8f, 24f), displayName, _readoutStyle);
+                    if (assigned)
+                    {
+                        if (GUI.Button(new Rect(buttonX, rowY, 106f, 24f), "Remove"))
+                        {
+                            _gateAssignmentManager.RemoveBoss();
+                        }
+                    }
+                    else if (string.IsNullOrEmpty(_gateAssignmentManager.AssignedBossId))
+                    {
+                        if (GUI.Button(new Rect(buttonX, rowY, 106f, 24f), "Assign"))
+                        {
+                            _gateAssignmentManager.AssignBoss(bossId);
+                        }
+                    }
+                    else
+                    {
+                        GUI.enabled = false;
+                        GUI.Button(new Rect(buttonX, rowY, 106f, 24f), "Full");
+                        GUI.enabled = true;
+                    }
+
+                    rowY += 28f;
+                }
             }
         }
 

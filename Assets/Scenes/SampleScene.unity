@@ -347,6 +347,7 @@ GameObject:
   - component: {fileID: 354706932}
   - component: {fileID: 354706933}
   - component: {fileID: 354706934}
+  - component: {fileID: 354706935}
   m_Layer: 0
   m_Name: player
   m_TagString: Untagged
@@ -631,6 +632,25 @@ MonoBehaviour:
   dodgeDuration: 0.18
   dodgeInvulnerabilitySeconds: 0.3
   dodgeCooldownSeconds: 0.8
+--- !u!114 &354706935
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 354706920}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: b2f4e6c8d1a34f9b8c7e6d5a4b3c2d1e, type: 3}
+  m_Name:
+  m_EditorClassIdentifier: Assembly-CSharp::Civilization.World.GateAssignmentManager
+  interactionRange: 5
+  guardClearance: 0.45
+  bossMaxHeight: 2.4
+  bossMaxWidth: 2.4
+  bossMaxDepth: 2.4
+  minimumBossScale: 0.15
+  bossClearance: 0.25
 --- !u!1 &410087039
 GameObject:
   m_ObjectHideFlags: 0

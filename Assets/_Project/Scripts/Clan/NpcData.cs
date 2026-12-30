@@ -10,8 +10,11 @@ namespace Civilization.Clan
     public class NpcData
     {
         public int NpcId;
+        public string StableId;
         public string Name;
         public Vector3 Position;
+        public Vector3 HomePosition;
+        public Quaternion HomeRotation = Quaternion.identity;
         public ulong OwnerId;
         public string CurrentJob = "None";
         public bool IsFemale;

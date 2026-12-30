@@ -50,10 +50,13 @@ namespace Civilization.Core
             public int Currency;
             public int ClanLevel = 1;
             public List<Vector3> NpcHousePositions = new();
+            public List<NpcIdentityRecord> NpcIdentities = new();
             public List<WallDamageEntry> WallDamage = new();
             public bool HasGate;
             public HexCoord GateHex;
             public int GateEdgeIndex;
+            public List<string> GateGuardNpcIds = new();
+            public string GateBossId = "";
         }
 
         private enum SaveReadResult
@@ -70,6 +73,7 @@ namespace Civilization.Core
         private BuildManager _buildManager;
         private LandPurchaseManager _landPurchaseManager;
         private BossSpawner _bossSpawner;
+        private GateAssignmentManager _gateAssignmentManager;
         private GameState _pendingState;
         private int _pendingSchemaVersion;
         private float _autosaveTimer;
@@ -77,6 +81,7 @@ namespace Civilization.Core
         private bool _sceneReady;
         private bool _saveBlocked;
         private bool _saveFailureReported;
+        private bool _stateNeedsSaveAfterRestore;
 
         /// <summary>
         /// Gets the persistent save file path.
@@ -242,6 +247,7 @@ namespace Civilization.Core
             _buildManager = _playerMover.GetComponent<BuildManager>();
             _landPurchaseManager = FindAnyObjectByType<LandPurchaseManager>();
             _bossSpawner = FindAnyObjectByType<BossSpawner>();
+            _gateAssignmentManager = _playerMover.GetComponent<GateAssignmentManager>();
 
             if (_gridManager == null)
             {
@@ -263,16 +269,23 @@ namespace Civilization.Core
                 Debug.LogError("GameSaveManager requires a BossSpawner in the scene.", this);
             }
 
+            if (_gateAssignmentManager == null)
+            {
+                Debug.LogError("GameSaveManager requires a GateAssignmentManager on the player.", this);
+            }
+
             return _gridManager != null &&
                    _buildManager != null &&
                    _landPurchaseManager != null &&
-                   _bossSpawner != null;
+                   _bossSpawner != null &&
+                   _gateAssignmentManager != null;
         }
 
         private SaveReadResult ReadSave(out GameState loadedState, out int schemaVersion)
         {
             loadedState = null;
             schemaVersion = 0;
+            _stateNeedsSaveAfterRestore = false;
             string path = GetPersistentSavePath();
             string json;
 
@@ -348,7 +361,50 @@ namespace Civilization.Core
                 return SaveReadResult.Invalid;
             }
 
+            _stateNeedsSaveAfterRestore = SavedAssignmentsNeedSave(document.State, loadedState);
             return SaveReadResult.Loaded;
+        }
+
+        private static bool SavedAssignmentsNeedSave(SavedGameState saved, GameState state)
+        {
+            if ((saved.GateBossId ?? "") != state.GateBossId)
+            {
+                return true;
+            }
+
+            int savedGuardCount = saved.GateGuardNpcIds != null ? saved.GateGuardNpcIds.Count : 0;
+            if (savedGuardCount != state.GateGuardNpcIds.Count)
+            {
+                return true;
+            }
+
+            for (int i = 0; i < savedGuardCount; i++)
+            {
+                if ((saved.GateGuardNpcIds[i] ?? "") != state.GateGuardNpcIds[i])
+                {
+                    return true;
+                }
+            }
+
+            int savedIdentityCount = saved.NpcIdentities != null ? saved.NpcIdentities.Count : 0;
+            if (savedIdentityCount != state.NpcIdentities.Count)
+            {
+                return true;
+            }
+
+            for (int i = 0; i < savedIdentityCount; i++)
+            {
+                NpcIdentityRecord savedIdentity = saved.NpcIdentities[i];
+                NpcIdentityRecord loadedIdentity = state.NpcIdentities[i];
+                if (savedIdentity == null ||
+                    (savedIdentity.StableId ?? "") != loadedIdentity.StableId ||
+                    savedIdentity.HousePosition != loadedIdentity.HousePosition)
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         private static SavedGameState CreateSavedState(GameState state)
@@ -377,12 +433,17 @@ namespace Civilization.Core
                 NpcHousePositions = state.NpcHousePositions != null
                     ? new List<Vector3>(state.NpcHousePositions)
                     : new List<Vector3>(),
+                NpcIdentities = CloneNpcIdentities(state.NpcIdentities),
                 WallDamage = state.WallDamage != null
                     ? new List<WallDamageEntry>(state.WallDamage)
                     : new List<WallDamageEntry>(),
                 HasGate = state.HasGate,
                 GateHex = state.GateHex,
-                GateEdgeIndex = state.GateEdgeIndex
+                GateEdgeIndex = state.GateEdgeIndex,
+                GateGuardNpcIds = state.GateGuardNpcIds != null
+                    ? new List<string>(state.GateGuardNpcIds)
+                    : new List<string>(),
+                GateBossId = state.GateBossId ?? ""
             };
         }
 
@@ -418,12 +479,17 @@ namespace Civilization.Core
                 NpcHousePositions = savedState.NpcHousePositions != null
                     ? new List<Vector3>(savedState.NpcHousePositions)
                     : new List<Vector3>(),
+                NpcIdentities = CloneNpcIdentities(savedState.NpcIdentities),
                 WallDamage = savedState.WallDamage != null
                     ? new List<WallDamageEntry>(savedState.WallDamage)
                     : new List<WallDamageEntry>(),
                 HasGate = savedState.HasGate,
                 GateHex = savedState.GateHex,
-                GateEdgeIndex = savedState.GateEdgeIndex
+                GateEdgeIndex = savedState.GateEdgeIndex,
+                GateGuardNpcIds = savedState.GateGuardNpcIds != null
+                    ? new List<string>(savedState.GateGuardNpcIds)
+                    : new List<string>(),
+                GateBossId = savedState.GateBossId ?? ""
             };
             state.EnsureInitialized();
             state.SetMaxHealth(savedState.MaxHealth);
@@ -439,10 +505,13 @@ namespace Civilization.Core
                 state.Inventory == null ||
                 state.OwnedHexes == null ||
                 state.NpcHousePositions == null ||
+                state.NpcIdentities == null ||
                 state.OwnedHorses == null ||
                 state.CapturedBossIds == null ||
                 state.BossRespawns == null ||
                 state.WallDamage == null ||
+                state.GateGuardNpcIds == null ||
+                state.GateBossId == null ||
                 !IsFinite(state.Position) ||
                 !IsFinite(state.HomePosition))
             {
@@ -475,6 +544,42 @@ namespace Civilization.Core
                 {
                     return false;
                 }
+            }
+
+            var uniqueNpcIds = new HashSet<string>(StringComparer.Ordinal);
+            var uniqueNpcHouses = new HashSet<Vector3>();
+            foreach (NpcIdentityRecord identity in state.NpcIdentities)
+            {
+                if (identity == null ||
+                    string.IsNullOrWhiteSpace(identity.StableId) ||
+                    !uniqueNpcIds.Add(identity.StableId) ||
+                    !IsFinite(identity.HousePosition) ||
+                    !uniqueNpcHouses.Add(identity.HousePosition))
+                {
+                    return false;
+                }
+            }
+
+            if (state.GateGuardNpcIds.Count > 2)
+            {
+                return false;
+            }
+
+            var uniqueGuardIds = new HashSet<string>(StringComparer.Ordinal);
+            foreach (string guardId in state.GateGuardNpcIds)
+            {
+                if (string.IsNullOrWhiteSpace(guardId) ||
+                    !uniqueGuardIds.Add(guardId) ||
+                    !uniqueNpcIds.Contains(guardId))
+                {
+                    return false;
+                }
+            }
+
+            if (!string.IsNullOrEmpty(state.GateBossId) &&
+                !state.IsBossCaptured(state.GateBossId))
+            {
+                return false;
             }
 
             // Owned horses are intentionally not capped here; over-limit captures must survive loading.
@@ -739,11 +844,16 @@ namespace Civilization.Core
             state.ClanLevel = Mathf.Clamp(loadedState.ClanLevel, 1, 3);
             state.NpcHousePositions.Clear();
             state.NpcHousePositions.AddRange(loadedState.NpcHousePositions);
+            state.NpcIdentities.Clear();
+            state.NpcIdentities.AddRange(CloneNpcIdentities(loadedState.NpcIdentities));
             state.WallDamage.Clear();
             state.WallDamage.AddRange(loadedState.WallDamage);
             state.HasGate = loadedState.HasGate;
             state.GateHex = loadedState.GateHex;
             state.GateEdgeIndex = loadedState.GateEdgeIndex;
+            state.GateGuardNpcIds.Clear();
+            state.GateGuardNpcIds.AddRange(loadedState.GateGuardNpcIds);
+            state.GateBossId = loadedState.GateBossId ?? "";
             state.SetMaxHealth(loadedState.MaxHealth);
             state.SetMaxEnergy(loadedState.MaxEnergy);
             state.SetEnergy(loadedState.Energy);
@@ -770,15 +880,20 @@ namespace Civilization.Core
             state.Currency = 0;
             state.ClanLevel = 1;
             state.NpcHousePositions.Clear();
+            state.NpcIdentities.Clear();
             state.WallDamage.Clear();
             state.HasGate = false;
             state.GateHex = default;
             state.GateEdgeIndex = 0;
+            state.GateGuardNpcIds.Clear();
+            state.GateBossId = "";
         }
 
         private void RestoreWorld()
         {
             GameState state = _playerMover.State;
+            bool loadedStateNeedsSave = _stateNeedsSaveAfterRestore;
+            _stateNeedsSaveAfterRestore = false;
             if (!_landPurchaseManager.RestoreFromState(state))
             {
                 Debug.LogError("Could not restore owned land from the save.", this);
@@ -786,13 +901,19 @@ namespace Civilization.Core
             }
 
             _buildManager.RestoreHomeFromState(state);
-            _buildManager.RestoreNpcHousesFromState(state);
+            bool npcIdentitiesChanged = _buildManager.RestoreNpcHousesFromState(state);
             _buildManager.RestoreStableFromState(state);
             _bossSpawner.RestoreBossState(state);
+            bool gateAssignmentsChanged = _gateAssignmentManager.RestoreFromState(state);
+            if (loadedStateNeedsSave || npcIdentitiesChanged || gateAssignmentsChanged)
+            {
+                SaveNow();
+            }
         }
 
         private void ResetWorld()
         {
+            _stateNeedsSaveAfterRestore = false;
             _gridManager.GenerateGrid();
             GameState state = _playerMover.State;
             state.OwnedHexes.Clear();
@@ -809,6 +930,7 @@ namespace Civilization.Core
             _buildManager.RestoreNpcHousesFromState(state);
             _buildManager.RestoreStableFromState(state);
             _bossSpawner.RestoreBossState(state);
+            _gateAssignmentManager.RestoreFromState(state);
         }
 
         private static List<BossRespawnEntry> CloneBossRespawns(List<BossRespawnEntry> respawns)
@@ -832,6 +954,32 @@ namespace Civilization.Core
                 {
                     BossId = entry.BossId,
                     RemainingSeconds = entry.RemainingSeconds
+                });
+            }
+
+            return copy;
+        }
+
+        private static List<NpcIdentityRecord> CloneNpcIdentities(List<NpcIdentityRecord> identities)
+        {
+            var copy = new List<NpcIdentityRecord>();
+            if (identities == null)
+            {
+                return copy;
+            }
+
+            for (int i = 0; i < identities.Count; i++)
+            {
+                NpcIdentityRecord identity = identities[i];
+                if (identity == null)
+                {
+                    continue;
+                }
+
+                copy.Add(new NpcIdentityRecord
+                {
+                    StableId = identity.StableId,
+                    HousePosition = identity.HousePosition
                 });
             }
 

@@ -66,11 +66,22 @@
 - Capturing a boss records one entry per boss ID in `GameState.CapturedBossIds`; captured bosses never respawn. Defeating a boss without capturing it removes it temporarily and shows `"<Boss name> defeated, it will return"`. It respawns after its configured play-time delay; remaining delays persist per boss ID in `GameState.BossRespawns` and only count down while playing.
 - Capturing a boss shows victory using the boss's display name from its definition. Bosses are not added to `MonsterBag`, and no boss abilities or fusion are included yet.
 
+## Gate assignments
+
+- Within interaction range of the territory gate, the HUD prompts the player to press `P`. `P` opens or closes a small assignment panel, and walking away from the gate closes it automatically.
+- While the panel is open, the cursor is visible and unlocked and mouse-look camera rotation is disabled. Closing the panel, including through player death, teleport, disabling, or destruction, restores the cursor and camera input state that existed before opening.
+- Up to two existing male NPCs may be assigned as guards. Each assigned guard uses its existing visual, becomes non-blocking, stands outside and beside the gate on its own side, and faces outward. Removing a guard returns it to its original house position and collider state.
+- At most one captured boss may be assigned. It is shown as a stationary visual facing outward, just inside the wall beside the gate, scaled to fit. Stationed bosses have no active AI behaviour or colliders, cannot be damaged or captured, are not registered as wild bosses, and do not change capture or respawn state or count as wild respawns.
+- Guards flank the clear opening and stationed guards and bosses have no active colliders, so they do not block the gate or the gatherer's route.
+- Boss placement preserves the gate passage and avoids perimeter walls, buildings, and resource nodes. If the preferred placement overlaps one, the display shifts inward or sideways and, when needed, shrinks while staying inside the gate's owned hex. If no valid placement exists, the display is hidden until one becomes available.
+- Station positions follow the gate's stored edge geometry. Buying land that relocates the gate moves assigned guards and the boss with it. A destroyed gate keeps its edge position, so assignments remain there. Destroying the gate object does not destroy station visuals.
+- Assignments are saved immediately and restored after land, houses/NPCs, and wild bosses. Unassigned guards remain at their houses.
+
 ## Persistence
 
 - Persist the authoritative `GameState` as versioned JSON in `Application.persistentDataPath`; keep its inventory and owned-hex collections in serializable lists for `JsonUtility`.
 - Write to a temporary file in the save directory and replace the save atomically. Preserve corrupt or unsupported saves as adjacent backups before starting a new game.
-- Restore inventory, owned hexes, Home and player positions, Health/Energy, captured boss IDs, and pending boss respawn delays without charging resources or creating duplicate world objects. Older saves without Health/Energy load with both at their maximum.
+- Restore inventory, owned hexes, Home and player positions, Health/Energy, captured boss IDs, pending boss respawn delays, male NPC stable IDs, and gate assignments without charging resources or creating duplicate world objects. Older saves without Health/Energy load with both at their maximum; older saves without gate assignment fields load with no assignments.
 - Older saves containing the retired `DragonDefeated` boolean load normally, ignore that field, and make an uncaptured Dragon available again because `CapturedBossIds` is empty.
 - Save after Home placement, land purchases, boss capture, boss defeat, Home teleport completion, and Home restore; also save periodically during play and when the application quits.
 - Keep save deletion as an Editor-only utility; do not add save controls to player-facing UI until requested.
@@ -101,7 +112,10 @@
 ## NPC save data
 
 - The versioned JSON save stores `ClanLevel` and the serialized world positions of placed NPC houses.
-- Loading rebuilds only the saved houses and spawns each house's two NPCs once. Existing house/NPC visuals are cleared before restoration to prevent duplicates.
+- Each male NPC has a persistent string `StableId` distinct from its runtime `NpcId`. The save records male identities by stable ID and unique house position. Loading reuses those IDs for the corresponding restored male NPCs instead of generating replacements.
+- Older saves without male identity records generate one stable ID per restored male while loading and save those IDs immediately, even if no gate assignment has been made.
+- Loading rebuilds only the saved houses and spawns each house's two NPCs once. Existing house/NPC visuals are cleared before restoration to prevent duplicates; duplicate or orphaned save identities are normalized.
+- The save also stores `GateGuardNpcIds` (up to two unique male stable IDs) and `GateBossId` (one captured boss definition ID, or empty). Stale IDs are ignored and removed during restoration. Older saves without these fields load with no gate assignments.
 - Older saves that do not contain these fields load as clan level `1` with zero NPC houses.
 
 ## Compatibility
