@@ -51,7 +51,8 @@ namespace Civilization.Player
         public List<MonsterData> OwnedHorses = new();
         public List<string> CapturedBossIds = new();
         public List<BossRespawnEntry> BossRespawns = new();
-        public int ClanLevel = 1;
+        [FormerlySerializedAs("ClanLevel")]
+        [SerializeField] private int clanLevel = 1;
 
         public List<WallDamageEntry> WallDamage = new();
         public bool HasGate;
@@ -78,6 +79,30 @@ namespace Civilization.Player
         /// Raised when Energy or its configured maximum changes.
         /// </summary>
         public event Action<float, float> EnergyChanged;
+
+        /// <summary>
+        /// Raised when the clan level changes to a different clamped value.
+        /// </summary>
+        public event Action<int> ClanLevelChanged;
+
+        /// <summary>
+        /// Gets or sets the clan level, clamped between 1 and 3.
+        /// </summary>
+        public int ClanLevel
+        {
+            get => clanLevel;
+            set
+            {
+                int clampedLevel = Mathf.Clamp(value, 1, 3);
+                if (clanLevel == clampedLevel)
+                {
+                    return;
+                }
+
+                clanLevel = clampedLevel;
+                ClanLevelChanged?.Invoke(clanLevel);
+            }
+        }
 
         /// <summary>
         /// Gets the current Health.

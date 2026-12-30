@@ -1,5 +1,6 @@
 using Civilization.Clan;
 using Civilization.Monsters;
+using Civilization.UI;
 using UnityEngine;
 
 namespace Civilization.World
@@ -28,6 +29,11 @@ namespace Civilization.World
         private float _moveSpeed = 6f;
         private float _flightHeight = 4f;
         private int _clanLevel = ClanCombatScaling.MinClanLevel;
+        private float _dutyBaseMaxHp = 500f;
+        private float _dutyHpBonusPerClanLevelAbove1 = 0.2f;
+        private float _currentHp;
+        private float _maxHp;
+        private UnitHealthBar _healthBar;
         private float _attackCooldownRemaining;
 
         public WildMonster Target => _target;
@@ -44,6 +50,8 @@ namespace Civilization.World
             float attackDistance,
             float moveSpeed,
             float flightHeight,
+            float dutyBaseMaxHp,
+            float dutyHpBonusPerClanLevelAbove1,
             int clanLevel)
         {
             _motion = motion;
@@ -53,19 +61,82 @@ namespace Civilization.World
             _attackDistance = Mathf.Max(0f, attackDistance);
             _moveSpeed = Mathf.Max(0f, moveSpeed);
             _flightHeight = Mathf.Max(0f, flightHeight);
-            SetClanLevel(clanLevel);
-            ResetToPost();
-        }
-
-        /// <summary>
-        /// Updates the clan level used for damage without changing the base attack damage.
-        /// </summary>
-        public void SetClanLevel(int clanLevel)
-        {
+            _dutyBaseMaxHp = Mathf.Max(1f, dutyBaseMaxHp);
+            _dutyHpBonusPerClanLevelAbove1 = Mathf.Max(0f, dutyHpBonusPerClanLevelAbove1);
             _clanLevel = Mathf.Clamp(
                 clanLevel,
                 ClanCombatScaling.MinClanLevel,
                 ClanCombatScaling.MaxClanLevel);
+            _maxHp = CalculateDutyMaxHp();
+            _currentHp = _maxHp;
+            EnsureHealthBar();
+            ResetToPost();
+        }
+
+        /// <summary>
+        /// Updates the clan level used for damage and duty HP without changing base values.
+        /// </summary>
+        public void SetClanLevel(int clanLevel)
+        {
+            int clampedLevel = Mathf.Clamp(
+                clanLevel,
+                ClanCombatScaling.MinClanLevel,
+                ClanCombatScaling.MaxClanLevel);
+            if (clampedLevel == _clanLevel)
+            {
+                return;
+            }
+
+            _clanLevel = clampedLevel;
+            if (_maxHp <= 0f)
+            {
+                return;
+            }
+
+            float ratio = Mathf.Clamp01(_currentHp / _maxHp);
+            _maxHp = CalculateDutyMaxHp();
+            _currentHp = Mathf.Clamp(ratio * _maxHp, 0f, _maxHp);
+            RefreshHealthBar();
+        }
+
+        private float CalculateDutyMaxHp()
+        {
+            return ClanCombatScaling.ScaleDefenderHealth(
+                _dutyBaseMaxHp,
+                _clanLevel,
+                _dutyHpBonusPerClanLevelAbove1);
+        }
+
+        private void EnsureHealthBar()
+        {
+            if (_motion == null)
+            {
+                return;
+            }
+
+            if (_healthBar != null && _healthBar.gameObject != _motion.gameObject)
+            {
+                _healthBar.Dispose();
+                _healthBar = null;
+            }
+
+            if (_healthBar == null)
+            {
+                _healthBar = UnitHealthBar.Attach(_motion.gameObject, false, false, 0f);
+            }
+
+            RefreshHealthBar();
+        }
+
+        private void RefreshHealthBar()
+        {
+            if (_healthBar == null)
+            {
+                return;
+            }
+
+            _healthBar.SetHealth(_currentHp, _maxHp);
+            _healthBar.SetVisible(true);
         }
 
         /// <summary>

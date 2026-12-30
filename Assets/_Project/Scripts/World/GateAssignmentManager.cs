@@ -32,6 +32,9 @@ namespace Civilization.World
         [SerializeField, Min(0f)] private float bossFightMoveSpeed = 6f;
         [SerializeField, Min(0f)] private float bossFightHeight = 4f;
         [SerializeField, Min(0f)] private float bossSoloTriggerRange = 10f;
+        [Header("Gate boss duty health")]
+        [SerializeField, Min(1f)] private float bossDutyBaseMaxHp = 500f;
+        [SerializeField, Min(0f)] private float bossDutyHpBonusPerClanLevelAbove1 = 0.2f;
 
         private enum BossFightSource
         {
@@ -67,6 +70,8 @@ namespace Civilization.World
         private Vector3 _rememberedOutward;
         private float _rememberedClearWidth;
         private float _nextBossLayoutTime;
+        private GameState _clanLevelState;
+        private int _clanLevel = ClanCombatScaling.MinClanLevel;
 
         private readonly struct GateFrame
         {
@@ -126,6 +131,12 @@ namespace Civilization.World
 
         private void OnDestroy()
         {
+            if (_clanLevelState != null)
+            {
+                _clanLevelState.ClanLevelChanged -= HandleClanLevelChanged;
+                _clanLevelState = null;
+            }
+
             if (_playerMover != null)
             {
                 _playerMover.Teleported -= HandleTeleported;
@@ -200,12 +211,6 @@ namespace Civilization.World
             {
                 _bossFightSource = BossFightSource.None;
                 return;
-            }
-
-            GameState state = State;
-            if (state != null)
-            {
-                _bossDefender.SetClanLevel(state.ClanLevel);
             }
 
             if (!_bossDefender.IsEngaged)
@@ -333,6 +338,7 @@ namespace Civilization.World
             }
 
             state.EnsureInitialized();
+            SubscribeToClanLevel(state);
             ClosePanel();
             ClearBossDisplay();
             _stationedGuardIds.Clear();
@@ -343,6 +349,32 @@ namespace Civilization.World
             bool hasFrame = TryGetGateFrame(out GateFrame frame);
             SynchronizeStations(state, frame, hasFrame, true);
             return changed;
+        }
+
+        private void SubscribeToClanLevel(GameState state)
+        {
+            if (state == null || ReferenceEquals(state, _clanLevelState))
+            {
+                return;
+            }
+
+            if (_clanLevelState != null)
+            {
+                _clanLevelState.ClanLevelChanged -= HandleClanLevelChanged;
+            }
+
+            _clanLevelState = state;
+            _clanLevel = state.ClanLevel;
+            _clanLevelState.ClanLevelChanged += HandleClanLevelChanged;
+        }
+
+        private void HandleClanLevelChanged(int clanLevel)
+        {
+            _clanLevel = clanLevel;
+            if (_bossDefender != null)
+            {
+                _bossDefender.SetClanLevel(clanLevel);
+            }
         }
 
         public bool IsGuardAssigned(string stableId)
@@ -567,7 +599,9 @@ namespace Civilization.World
                     bossFightAttackDistance,
                     bossFightMoveSpeed,
                     bossFightHeight,
-                    state.ClanLevel);
+                    bossDutyBaseMaxHp,
+                    bossDutyHpBonusPerClanLevelAbove1,
+                    _clanLevel);
                 created = true;
             }
 

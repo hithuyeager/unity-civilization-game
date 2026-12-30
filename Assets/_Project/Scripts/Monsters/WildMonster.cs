@@ -1,5 +1,6 @@
 using System;
 using Civilization.Player;
+using Civilization.UI;
 using Civilization.World;
 using UnityEngine;
 
@@ -72,6 +73,7 @@ namespace Civilization.Monsters
         private HexGridManager _habitatGrid;
         private BiomeType _requiredBiome;
         private bool _hasBiomeConstraint;
+        private UnitHealthBar _healthBar;
 
         /// <summary>
         /// Raised once when this wild monster is destroyed without being captured.
@@ -95,6 +97,7 @@ namespace Civilization.Monsters
             }
 
             CacheVisuals();
+            CreateHealthBar();
             _spawnPosition = ClampToPlayfield(transform.position);
             transform.position = _spawnPosition;
             data.Position = _spawnPosition;
@@ -308,6 +311,7 @@ namespace Civilization.Monsters
 
             data.CurrentHp = Mathf.Max(0f, data.CurrentHp - amount);
             _hitFlashRemaining = HitFlashSeconds;
+            RefreshHealthBar();
             Debug.Log($"{data.Species} HP: {data.CurrentHp}/{data.MaxHp}.", this);
             if (data.CurrentHp <= 0f)
             {
@@ -411,6 +415,7 @@ namespace Civilization.Monsters
             _isFleeing = false;
             _isChasing = false;
             CancelDogAttack();
+            _healthBar?.SetVisible(false);
             data.Position = transform.position;
             Lost?.Invoke(this);
             Destroy(gameObject);
@@ -579,6 +584,28 @@ namespace Civilization.Monsters
             float deltaX = first.x - second.x;
             float deltaZ = first.z - second.z;
             return Mathf.Sqrt(deltaX * deltaX + deltaZ * deltaZ);
+        }
+
+        private void CreateHealthBar()
+        {
+            if (data == null || data.Species != MonsterSpecies.Dog)
+            {
+                return;
+            }
+
+            _healthBar = UnitHealthBar.Attach(gameObject, true, true, CaptureThreshold);
+            RefreshHealthBar();
+        }
+
+        private void RefreshHealthBar()
+        {
+            if (_healthBar == null || data == null)
+            {
+                return;
+            }
+
+            _healthBar.SetHealth(data.CurrentHp, data.MaxHp);
+            _healthBar.SetVisible(!data.IsCaptured && !_isDead && data.CurrentHp > 0f);
         }
 
         private void CacheVisuals()

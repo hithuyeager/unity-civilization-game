@@ -1,6 +1,7 @@
 using Civilization.Building;
 using Civilization.Monsters;
 using Civilization.Player;
+using Civilization.UI;
 using Civilization.World;
 using System;
 using System.Collections.Generic;
@@ -25,6 +26,10 @@ namespace Civilization.Clan
         [SerializeField, Min(0.01f)] private float guardAttackInterval = 1.5f;
         [SerializeField, Min(0f)] private float guardMoveSpeed = 2.5f;
 
+        [Header("Guard duty health")]
+        [SerializeField, Min(1f)] private float guardBaseMaxHp = 100f;
+        [SerializeField, Min(0f)] private float guardHpBonusPerClanLevelAbove1 = 0.2f;
+
         private readonly List<NpcData> _npcs = new();
         private readonly List<GameObject> _npcObjects = new();
         private readonly Dictionary<string, GuardColliderState> _guardColliderStates =
@@ -47,6 +52,9 @@ namespace Civilization.Clan
             public WildMonster Target;
             public bool ReturningToPost;
             public float AttackCooldownRemaining;
+            public float CurrentHp;
+            public float MaxHp;
+            public UnitHealthBar HealthBar;
         }
 
         private static readonly float[] GuardReturnAngles =
@@ -59,6 +67,8 @@ namespace Civilization.Clan
         private BuildManager _buildManager;
         private PlayerInventory _playerInventory;
         private ThirdPersonLandMover _playerMover;
+        private GameState _clanLevelState;
+        private int _clanLevel = ClanCombatScaling.MinClanLevel;
 
         /// <summary>
         /// Raised when a friendly NPC visual has been created.
@@ -108,6 +118,15 @@ namespace Civilization.Clan
             if (gatherer != null)
             {
                 _playerInventory = gatherer.Inventory;
+            }
+        }
+
+        private void OnDestroy()
+        {
+            if (_clanLevelState != null)
+            {
+                _clanLevelState.ClanLevelChanged -= HandleClanLevelChanged;
+                _clanLevelState = null;
             }
         }
 
@@ -191,10 +210,7 @@ namespace Civilization.Clan
             float distance = FlatDistance(currentPosition, targetPosition);
             if (distance <= guardAttackRange)
             {
-                int clanLevel = _playerMover != null && _playerMover.State != null
-                    ? _playerMover.State.ClanLevel
-                    : ClanCombatScaling.MinClanLevel;
-                float attackDamage = ClanCombatScaling.ScaleDamage(guardAttackDamage, clanLevel);
+                float attackDamage = ClanCombatScaling.ScaleDamage(guardAttackDamage, _clanLevel);
                 if (guard.AttackCooldownRemaining <= 0f && attackDamage > 0f)
                 {
                     target.TakeDamage(attackDamage);
@@ -667,6 +683,83 @@ namespace Civilization.Clan
             }
         }
 
+        private void EnsureClanLevelSubscription()
+        {
+            GameState state = _playerMover != null ? _playerMover.State : null;
+            if (state == null || ReferenceEquals(state, _clanLevelState))
+            {
+                return;
+            }
+
+            if (_clanLevelState != null)
+            {
+                _clanLevelState.ClanLevelChanged -= HandleClanLevelChanged;
+            }
+
+            _clanLevelState = state;
+            _clanLevel = state.ClanLevel;
+            _clanLevelState.ClanLevelChanged += HandleClanLevelChanged;
+        }
+
+        private void HandleClanLevelChanged(int clanLevel)
+        {
+            _clanLevel = clanLevel;
+            foreach (GuardState guard in _guardStates.Values)
+            {
+                RecalculateGuardMaxHp(guard);
+            }
+        }
+
+        private float CalculateGuardMaxHp()
+        {
+            return ClanCombatScaling.ScaleDefenderHealth(
+                guardBaseMaxHp,
+                _clanLevel,
+                guardHpBonusPerClanLevelAbove1);
+        }
+
+        private void EnsureGuardHealth(GuardState guard)
+        {
+            if (guard == null)
+            {
+                return;
+            }
+
+            if (guard.MaxHp <= 0f)
+            {
+                guard.MaxHp = CalculateGuardMaxHp();
+                guard.CurrentHp = guard.MaxHp;
+            }
+
+            if (guard.HealthBar == null && guard.NpcObject != null)
+            {
+                guard.HealthBar = UnitHealthBar.Attach(guard.NpcObject, false, false, 0f);
+            }
+
+            if (guard.HealthBar != null)
+            {
+                guard.HealthBar.SetHealth(guard.CurrentHp, guard.MaxHp);
+                guard.HealthBar.SetVisible(true);
+            }
+        }
+
+        private void RecalculateGuardMaxHp(GuardState guard)
+        {
+            if (guard == null)
+            {
+                return;
+            }
+
+            float ratio = guard.MaxHp > 0f ? Mathf.Clamp01(guard.CurrentHp / guard.MaxHp) : 1f;
+            guard.MaxHp = CalculateGuardMaxHp();
+            guard.CurrentHp = Mathf.Clamp(ratio * guard.MaxHp, 0f, guard.MaxHp);
+            if (guard.HealthBar != null)
+            {
+                guard.HealthBar.SetHealth(guard.CurrentHp, guard.MaxHp);
+                guard.HealthBar.SetVisible(true);
+            }
+        }
+
         /// <summary>
         /// Moves a male NPC to its gate station and makes it non-blocking.
         /// </summary>
@@ -676,6 +769,8 @@ namespace Civilization.Clan
             {
                 return false;
             }
+
+            EnsureClanLevelSubscription();
 
             if (!_guardColliderStates.TryGetValue(stableId, out GuardColliderState colliderState))
             {
@@ -712,17 +807,20 @@ namespace Civilization.Clan
                     npc.Position = position;
                 }
 
+                EnsureGuardHealth(guardState);
                 npc.CurrentJob = "Guarding Gate";
                 return true;
             }
 
-            _guardStates.Add(stableId, new GuardState
+            var newGuard = new GuardState
             {
                 Npc = npc,
                 NpcObject = npcObject,
                 PostPosition = position,
                 PostRotation = rotation
-            });
+            };
+            EnsureGuardHealth(newGuard);
+            _guardStates.Add(stableId, newGuard);
             npcObject.transform.SetPositionAndRotation(position, rotation);
             npc.Position = position;
             npc.CurrentJob = "Guarding Gate";
@@ -742,6 +840,11 @@ namespace Civilization.Clan
             if (_guardStates.TryGetValue(stableId, out GuardState guardState))
             {
                 CancelGuardState(guardState);
+                if (guardState.HealthBar != null)
+                {
+                    guardState.HealthBar.Dispose();
+                }
+
                 _guardStates.Remove(stableId);
             }
 
@@ -770,6 +873,14 @@ namespace Civilization.Clan
         /// </summary>
         public void ClearNpcs()
         {
+            foreach (GuardState guard in _guardStates.Values)
+            {
+                if (guard.HealthBar != null)
+                {
+                    guard.HealthBar.Dispose();
+                }
+            }
+
             foreach (GameObject npcObject in _npcObjects)
             {
                 if (npcObject != null)

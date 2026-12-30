@@ -23,6 +23,8 @@
 - Scale walking speed by `baseSpeed * (0.70 + 0.30 * Energy / maxEnergy)`. Sprinting multiplies that speed and drains `10` Energy per second only while the player actually moves; each grounded jump costs `10` Energy. Walking and jumping remain available at zero Energy.
 - Boss attacks reduce Health. Reaching zero triggers one respawn at the Home position, or the initial start position when no Home exists; restore full Health/Energy and remove `floor(25%)` of each carried raw resource. Consumables are not lost.
 - Show Health and Energy bars with numeric values. In the Editor, `F1` damages Health, `F2` drains Energy, and `F3` refills both.
+- Living Dogs show a non-colliding, camera-facing world-space health bar above the head only after taking damage. It uses the existing HP, hides on death or capture, and marks the existing `35%` capture threshold without changing capture rules.
+- Assigned guards and the assigned gate boss show matching non-colliding, camera-facing duty-HP bars above them that follow their movement, including the flying boss. Guard duty HP is base `100` and gate-boss duty HP is base `500`, each increased by `20%` per clan level above `1` (Inspector-editable). Maximum HP recalculates only when clan level changes and preserves the current HP percentage. These duty-HP values are runtime presentation state only: they take no damage yet, are not saved, and wild-boss HP and behaviour remain unchanged.
 
 ## Home teleport and restore
 
