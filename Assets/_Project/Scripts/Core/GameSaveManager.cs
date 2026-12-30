@@ -86,6 +86,11 @@ namespace Civilization.Core
         private bool _stateNeedsSaveAfterRestore;
 
         /// <summary>
+        /// Raised after a save or new game has finished rebuilding runtime world objects.
+        /// </summary>
+        public event Action WorldRestored;
+
+        /// <summary>
         /// Gets the persistent save file path.
         /// </summary>
         public string SaveFilePath => GetPersistentSavePath();
@@ -942,6 +947,8 @@ namespace Civilization.Core
             {
                 SaveNow();
             }
+
+            WorldRestored?.Invoke();
         }
 
         private void ResetWorld()
@@ -964,6 +971,7 @@ namespace Civilization.Core
             _buildManager.RestoreStableFromState(state);
             _bossSpawner.RestoreBossState(state);
             _gateAssignmentManager.RestoreFromState(state);
+            WorldRestored?.Invoke();
         }
 
         private static List<BossRespawnEntry> CloneBossRespawns(List<BossRespawnEntry> respawns)

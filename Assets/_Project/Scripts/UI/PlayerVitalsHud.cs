@@ -1,5 +1,6 @@
 using Civilization.Clan;
 using Civilization.Core;
+using Civilization.DayNight;
 using Civilization.Monsters;
 using Civilization.Player;
 using Civilization.World;
@@ -18,6 +19,8 @@ namespace Civilization.UI
         private static readonly Color HealthColor = new(0.78f, 0.18f, 0.16f);
         private static readonly Color EnergyColor = new(0.18f, 0.52f, 0.82f);
         private static readonly Color BarBackground = new(0.12f, 0.12f, 0.12f, 0.9f);
+        private static readonly Color NightWarningColor = new(1f, 0.72f, 0.25f);
+        private static readonly Color NightColor = new(0.62f, 0.72f, 1f);
 
         [SerializeField] private ThirdPersonLandMover playerMover;
         [SerializeField] private Civilization.Building.BuildManager buildManager;
@@ -29,6 +32,7 @@ namespace Civilization.UI
         private GateAssignmentManager _gateAssignmentManager;
         private DragonFlightController _dragonController;
         private GameSaveManager _saveManager;
+        private DayNightManager _dayNightManager;
         private GUIStyle _readoutStyle;
         private float _health;
         private float _maxHealth;
@@ -82,6 +86,7 @@ namespace Civilization.UI
             {
                 bossSpawner = FindAnyObjectByType<BossSpawner>();
             }
+            _dayNightManager = FindAnyObjectByType<DayNightManager>();
             if (_playerGatherer == null)
             {
                 Debug.LogError("PlayerVitalsHud requires a PlayerGatherer to display consumable counts.", this);
@@ -240,6 +245,7 @@ namespace Civilization.UI
             DrawInventory();
             DrawInventoryPanel();
             DrawGatePrompt();
+            DrawDayNightStatus();
 
             if (_state != null)
             {
@@ -368,6 +374,39 @@ namespace Civilization.UI
             }
 
             DrawGateAssignmentPanel();
+        }
+
+        private void DrawDayNightStatus()
+        {
+            if (_dayNightManager == null || _readoutStyle == null)
+            {
+                return;
+            }
+
+            string message;
+            Color color;
+            if (_dayNightManager.IsNight)
+            {
+                message = $"Night - Vampires raid until sunrise ({_dayNightManager.TimeUntilDaySeconds:0}s)";
+                color = NightColor;
+            }
+            else if (_dayNightManager.IsWarning)
+            {
+                message = $"Night falls in {_dayNightManager.WarningRemainingSeconds:0}s - prepare defenses";
+                color = NightWarningColor;
+            }
+            else
+            {
+                return;
+            }
+
+            Color previousColor = GUI.contentColor;
+            GUI.contentColor = color;
+            GUI.Label(
+                new Rect(Screen.width * 0.5f - 250f, 96f, 500f, 24f),
+                message,
+                _readoutStyle);
+            GUI.contentColor = previousColor;
         }
 
         /// <summary>

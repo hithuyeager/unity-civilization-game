@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using Civilization.Clan;
 using Civilization.Building;
 using Civilization.Core;
+using Civilization.DayNight;
 using Civilization.Player;
 using UnityEngine;
 using UnityEngine.InputSystem;
@@ -73,6 +74,7 @@ namespace Civilization.World
         private readonly List<Collider> _perimeterColliders = new();
         private readonly Dictionary<WallEdgeKey, PerimeterSegment> _segments = new();
         private readonly List<PerimeterSegment> _segmentList = new();
+        private readonly HashSet<HexCoord> _outsideHexes = new();
         private Collider[] _playerColliders;
         private Collider _gateCollider;
         private NpcManager _npcManager;
@@ -81,6 +83,51 @@ namespace Civilization.World
         private bool _hasHome;
         private bool _hasGate;
         private WallEdgeKey _gateKey;
+
+        /// <summary>
+        /// Raised after the perimeter segments are rebuilt or a segment's HP changes.
+        /// </summary>
+        public event System.Action PerimeterChanged;
+
+        /// <summary>
+        /// Raised after one perimeter segment is damaged, repaired, or rebuilt.
+        /// </summary>
+        public event System.Action<WallEdgeKey> WallSegmentChanged;
+
+        /// <summary>
+        /// Gets the total number of perimeter wall and gate segments.
+        /// </summary>
+        public int SegmentCount => _segmentList.Count;
+
+        /// <summary>
+        /// Gets the number of perimeter segments that still have HP.
+        /// </summary>
+        public int IntactSegmentCount
+        {
+            get
+            {
+                int count = 0;
+                for (int i = 0; i < _segmentList.Count; i++)
+                {
+                    if (_segmentList[i].Hp > 0f)
+                    {
+                        count++;
+                    }
+                }
+
+                return count;
+            }
+        }
+
+        /// <summary>
+        /// Gets whether at least one perimeter wall or gate segment is intact.
+        /// </summary>
+        public bool HasIntactPerimeter => IntactSegmentCount > 0;
+
+        /// <summary>
+        /// Gets whether at least one perimeter segment has been destroyed.
+        /// </summary>
+        public bool HasBreach => _segmentList.Count > 0 && IntactSegmentCount < _segmentList.Count;
 
         /// <summary>
         /// Gets the Wood cost to fully repair one damaged or destroyed segment.
@@ -382,6 +429,141 @@ namespace Civilization.World
         }
 
         /// <summary>
+        /// Reports whether the supplied world position is on owned territory.
+        /// </summary>
+        public bool IsPointInsideTerritory(Vector3 worldPosition)
+        {
+            if (gridManager == null)
+            {
+                return false;
+            }
+
+            HexCoord coord = gridManager.WorldToHex(worldPosition);
+            return IsHexOwned(coord);
+        }
+
+        /// <summary>
+        /// Reports whether the supplied world position is on an unowned hex connected to the map exterior.
+        /// </summary>
+        public bool IsExteriorPerimeterPoint(Vector3 worldPosition)
+        {
+            if (gridManager == null || _segments.Count == 0)
+            {
+                return false;
+            }
+
+            HexCoord coord = gridManager.WorldToHex(worldPosition);
+            return !IsHexOwned(coord) && _outsideHexes.Contains(coord);
+        }
+
+        /// <summary>
+        /// Copies read-only snapshots of every perimeter wall and gate segment.
+        /// </summary>
+        public bool IsRouteBlockedByPerimeter(Vector3 from, Vector3 to)
+        {
+            if (!IsFinite(from) || !IsFinite(to))
+            {
+                return false;
+            }
+
+            for (int i = 0; i < _segmentList.Count; i++)
+            {
+                PerimeterSegment segment = _segmentList[i];
+                if (segment.Hp <= 0f)
+                {
+                    continue;
+                }
+
+                if (SegmentsIntersectXZ(from, to, segment.Start, segment.End))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Finds the destroyed segment nearest to the supplied position and returns its passage geometry.
+        /// </summary>
+        public bool TryGetNearestBreachSegment(
+            Vector3 from,
+            out WallEdgeKey key,
+            out Vector3 midpoint,
+            out Vector3 outward)
+        {
+            key = default;
+            midpoint = default;
+            outward = default;
+            if (!IsFinite(from))
+            {
+                return false;
+            }
+
+            bool found = false;
+            float bestDistanceSquared = float.PositiveInfinity;
+            for (int i = 0; i < _segmentList.Count; i++)
+            {
+                PerimeterSegment segment = _segmentList[i];
+                if (segment.Hp > 0f)
+                {
+                    continue;
+                }
+
+                Vector3 point = ClosestPointOnSegmentXZ(from, segment.Start, segment.End);
+                float dx = from.x - point.x;
+                float dz = from.z - point.z;
+                float distanceSquared = dx * dx + dz * dz;
+                bool closer = distanceSquared < bestDistanceSquared - 0.000001f;
+                bool tieAndEarlier = Mathf.Abs(distanceSquared - bestDistanceSquared) <= 0.000001f &&
+                                     NightRaidTargeting.CompareWallKeys(segment.Key, key) < 0;
+                if (!found || closer || tieAndEarlier)
+                {
+                    found = true;
+                    bestDistanceSquared = distanceSquared;
+                    key = segment.Key;
+                    midpoint = segment.Midpoint;
+                    outward = segment.Outward;
+                }
+            }
+
+            return found;
+        }
+
+        /// <summary>
+        /// Copies read-only snapshots of every perimeter wall and gate segment.
+        /// </summary>
+        public void CopyPerimeterSegments(List<PerimeterSegmentSnapshot> results)
+        {
+            if (results == null)
+            {
+                return;
+            }
+
+            results.Clear();
+            for (int i = 0; i < _segmentList.Count; i++)
+            {
+                PerimeterSegment segment = _segmentList[i];
+                results.Add(CreateSegmentSnapshot(segment));
+            }
+        }
+
+        /// <summary>
+        /// Gets a read-only snapshot of one segment when it is currently part of the perimeter.
+        /// </summary>
+        public bool TryGetSegmentSnapshot(WallEdgeKey key, out PerimeterSegmentSnapshot snapshot)
+        {
+            if (_segments.TryGetValue(key, out PerimeterSegment segment))
+            {
+                snapshot = CreateSegmentSnapshot(segment);
+                return true;
+            }
+
+            snapshot = default;
+            return false;
+        }
+
+        /// <summary>
         /// Gets the owned and unowned hexes sharing the territory gate's edge.
         /// </summary>
         public bool TryGetGateHexes(out HexCoord inner, out HexCoord outer)
@@ -507,6 +689,7 @@ namespace Civilization.World
             {
                 ClearPerimeterWalls();
                 ClearWallStateInGameState();
+                PerimeterChanged?.Invoke();
             }
 
             return true;
@@ -595,6 +778,8 @@ namespace Civilization.World
             }
 
             WriteWallStateToGameState();
+            WallSegmentChanged?.Invoke(key);
+            PerimeterChanged?.Invoke();
             if (destroyed)
             {
                 Debug.Log($"{(segment.IsGate ? "Gate" : "Wall")} segment {key} destroyed.", this);
@@ -699,6 +884,8 @@ namespace Civilization.World
             }
 
             WriteWallStateToGameState();
+            WallSegmentChanged?.Invoke(best.Key);
+            PerimeterChanged?.Invoke();
             Debug.Log($"Repaired {(best.IsGate ? "gate" : "wall")} segment {best.Key}.", this);
             _saveManager?.SaveNow();
             return true;
@@ -737,6 +924,12 @@ namespace Civilization.World
             ClearPerimeterWalls();
 
             HashSet<HexCoord> outsideHexes = FindOutsideHexes();
+            _outsideHexes.Clear();
+            foreach (HexCoord outsideHex in outsideHexes)
+            {
+                _outsideHexes.Add(outsideHex);
+            }
+
             var exposed = new List<ExposedEdge>();
             var gateCandidates = new HashSet<WallEdgeKey>();
             var inGridGateCandidates = new HashSet<WallEdgeKey>();
@@ -846,6 +1039,11 @@ namespace Civilization.World
             }
 
             WriteWallStateToGameState();
+            PerimeterChanged?.Invoke();
+            for (int i = 0; i < _segmentList.Count; i++)
+            {
+                WallSegmentChanged?.Invoke(_segmentList[i].Key);
+            }
         }
 
         private void ClearPerimeterWalls()
@@ -863,7 +1061,21 @@ namespace Civilization.World
             _perimeterColliders.Clear();
             _segments.Clear();
             _segmentList.Clear();
+            _outsideHexes.Clear();
             _gateCollider = null;
+        }
+
+        private PerimeterSegmentSnapshot CreateSegmentSnapshot(PerimeterSegment segment)
+        {
+            return new PerimeterSegmentSnapshot(
+                segment.Key,
+                segment.IsGate,
+                segment.Hp,
+                GetMaxHp(segment),
+                segment.Start,
+                segment.End,
+                segment.Midpoint,
+                segment.Outward);
         }
 
         private void CreateSegmentObjects(PerimeterSegment segment)
@@ -1138,6 +1350,60 @@ namespace Civilization.World
         private float GetMaxHp(PerimeterSegment segment)
         {
             return segment.IsGate ? gateMaxHp : wallMaxHp;
+        }
+
+        private static bool IsFinite(Vector3 value)
+        {
+            return IsFinite(value.x) && IsFinite(value.y) && IsFinite(value.z);
+        }
+
+        private static bool IsFinite(float value)
+        {
+            return !float.IsNaN(value) && !float.IsInfinity(value);
+        }
+
+        private static bool SegmentsIntersectXZ(Vector3 firstStart, Vector3 firstEnd, Vector3 secondStart, Vector3 secondEnd)
+        {
+            float firstStartX = firstStart.x;
+            float firstStartZ = firstStart.z;
+            float firstDx = firstEnd.x - firstStartX;
+            float firstDz = firstEnd.z - firstStartZ;
+            float secondStartX = secondStart.x;
+            float secondStartZ = secondStart.z;
+            float secondDx = secondEnd.x - secondStartX;
+            float secondDz = secondEnd.z - secondStartZ;
+
+            const float epsilon = 0.000001f;
+            float denominator = firstDx * secondDz - firstDz * secondDx;
+            if (Mathf.Abs(denominator) > epsilon)
+            {
+                float offsetX = secondStartX - firstStartX;
+                float offsetZ = secondStartZ - firstStartZ;
+                float firstT = (offsetX * secondDz - offsetZ * secondDx) / denominator;
+                float secondT = (offsetX * firstDz - offsetZ * firstDx) / denominator;
+                return firstT >= -epsilon &&
+                       firstT <= 1f + epsilon &&
+                       secondT >= -epsilon &&
+                       secondT <= 1f + epsilon;
+            }
+
+            float cross = (secondStartX - firstStartX) * firstDz - (secondStartZ - firstStartZ) * firstDx;
+            if (Mathf.Abs(cross) > epsilon)
+            {
+                return false;
+            }
+
+            float firstLengthSquared = firstDx * firstDx + firstDz * firstDz;
+            if (firstLengthSquared <= epsilon)
+            {
+                return false;
+            }
+
+            float t0 = ((secondStartX - firstStartX) * firstDx + (secondStartZ - firstStartZ) * firstDz) / firstLengthSquared;
+            float t1 = ((secondEnd.x - firstStartX) * firstDx + (secondEnd.z - firstStartZ) * firstDz) / firstLengthSquared;
+            float minT = Mathf.Min(t0, t1);
+            float maxT = Mathf.Max(t0, t1);
+            return maxT >= -epsilon && minT <= 1f + epsilon;
         }
 
         private static Vector3 ClosestPointOnSegmentXZ(Vector3 point, Vector3 start, Vector3 end)

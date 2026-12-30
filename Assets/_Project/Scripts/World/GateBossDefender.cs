@@ -22,8 +22,8 @@ namespace Civilization.World
         private GateAssignmentManager _defense;
         private DefenderHandle _handle;
         private DefenderState _state = DefenderState.Idle;
-        private WildMonster _target;
-        private WildMonster _reachBlockedTarget;
+        private IDefenderTarget _target;
+        private IDefenderTarget _reachBlockedTarget;
         private float _rangeFromPost = 15f;
         private float _attackDamage = 15f;
         private float _attackInterval = 2f;
@@ -33,7 +33,7 @@ namespace Civilization.World
         private UnitHealthBar _healthBar;
         private float _attackCooldownRemaining;
 
-        public WildMonster Target => _target;
+        public IDefenderTarget Target => _target;
         public bool IsEngaged => _state != DefenderState.Idle;
         public Vector3 TargetPosition => _motion != null ? _motion.position : transform.position;
 
@@ -132,11 +132,11 @@ namespace Civilization.World
         }
 
         /// <summary>
-        /// Offers a guard's Dog target to this boss. Repeated calls for the active target are ignored.
+        /// Offers a guard's hostile target to this boss. Repeated calls for the active target are ignored.
         /// </summary>
-        public void JoinFight(WildMonster enemy)
+        public void JoinFight(IDefenderTarget enemy)
         {
-            if (_motion == null || IsKnockedOut() || !IsLivingDog(enemy) || _state != DefenderState.Idle)
+            if (_motion == null || IsKnockedOut() || !IsLivingTarget(enemy) || _state != DefenderState.Idle)
             {
                 return;
             }
@@ -233,7 +233,7 @@ namespace Civilization.World
                 _attackCooldownRemaining = Mathf.Max(0f, _attackCooldownRemaining - deltaTime);
             }
 
-            if (!IsLivingDog(_target))
+            if (!IsLivingTarget(_target))
             {
                 BeginReturn(false);
                 return;
@@ -248,10 +248,10 @@ namespace Civilization.World
             UpdateChase(_target, deltaTime);
         }
 
-        private void UpdateChase(WildMonster target, float deltaTime)
+        private void UpdateChase(IDefenderTarget target, float deltaTime)
         {
             Vector3 postPosition = transform.position;
-            Vector3 targetPosition = target.transform.position;
+            Vector3 targetPosition = target.TargetPosition;
             Vector3 currentPosition = _motion.position;
             Vector3 desired = targetPosition;
             desired.y = postPosition.y + _flightHeight;
@@ -271,7 +271,7 @@ namespace Civilization.World
                 if (_attackCooldownRemaining <= 0f && attackDamage > 0f)
                 {
                     if (_defense == null ||
-                        !_defense.TryDefenderAttackDog(_handle, target, attackDamage))
+                        !_defense.TryDefenderAttackTarget(_handle, target, attackDamage))
                     {
                         if (IsKnockedOut())
                         {
@@ -281,7 +281,7 @@ namespace Civilization.World
                     }
 
                     _attackCooldownRemaining = _attackInterval;
-                    if (!IsLivingDog(target))
+                    if (!IsLivingTarget(target))
                     {
                         BeginReturn(false);
                     }
@@ -399,15 +399,15 @@ namespace Civilization.World
             _motion.localRotation = Quaternion.identity;
         }
 
-        private bool IsTargetReachable(WildMonster target)
+        private bool IsTargetReachable(IDefenderTarget target)
         {
-            if (!IsLivingDog(target))
+            if (!IsLivingTarget(target))
             {
                 return false;
             }
 
             float horizontalReach = GetMaximumHorizontalReach();
-            return FlatDistance(transform.position, target.transform.position) <=
+            return FlatDistance(transform.position, target.TargetPosition) <=
                    horizontalReach + _attackDistance;
         }
 
@@ -443,13 +443,9 @@ namespace Civilization.World
             }
         }
 
-        private static bool IsLivingDog(WildMonster monster)
+        private static bool IsLivingTarget(IDefenderTarget target)
         {
-            return monster != null &&
-                   monster.Data != null &&
-                   monster.Data.Species == MonsterSpecies.Dog &&
-                   !monster.IsCaptured &&
-                   !monster.IsDead;
+            return target != null && target.IsTargetable;
         }
 
         private static float FlatDistance(Vector3 first, Vector3 second)

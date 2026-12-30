@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using Civilization.Building;
 using Civilization.Clan;
 using Civilization.Core;
+using Civilization.DayNight;
 using Civilization.Monsters;
 using Civilization.Player;
 using UnityEngine;
@@ -235,7 +236,7 @@ namespace Civilization.World
                 _bossFightSource = BossFightSource.None;
             }
 
-            WildMonster target = _bossDefender.Target;
+            IDefenderTarget target = _bossDefender.Target;
             if (target != null)
             {
                 if (_bossFightSource == BossFightSource.Guard &&
@@ -261,7 +262,7 @@ namespace Civilization.World
                 return;
             }
 
-            WildMonster autonomousTarget = FindAutonomousDogTarget();
+            IDefenderTarget autonomousTarget = FindAutonomousTarget();
             if (autonomousTarget == null)
             {
                 return;
@@ -274,7 +275,7 @@ namespace Civilization.World
             }
         }
 
-        private void OfferGuardTarget(WildMonster target)
+        private void OfferGuardTarget(IDefenderTarget target)
         {
             if (_bossDefender == null || _bossFightSource != BossFightSource.None)
             {
@@ -288,7 +289,7 @@ namespace Civilization.World
             }
         }
 
-        private WildMonster FindAutonomousDogTarget()
+        private IDefenderTarget FindAutonomousTarget()
         {
             if (!TryGetBossTriggerGeometry(out Vector3 midpoint, out Vector3 wallCheckStart))
             {
@@ -296,21 +297,23 @@ namespace Civilization.World
             }
 
             WildMonster[] monsters = FindObjectsByType<WildMonster>(FindObjectsInactive.Exclude);
-            return _npcManager.FindNearestDogTarget(
+            VampireRaider[] vampires = FindObjectsByType<VampireRaider>(FindObjectsInactive.Exclude);
+            return _npcManager.FindNearestHostileTarget(
                 midpoint,
                 wallCheckStart,
                 bossSoloTriggerRange,
-                monsters);
+                monsters,
+                vampires);
         }
 
-        private bool IsAutonomousTargetValid(WildMonster target)
+        private bool IsAutonomousTargetValid(IDefenderTarget target)
         {
             if (!TryGetBossTriggerGeometry(out Vector3 midpoint, out Vector3 wallCheckStart))
             {
                 return false;
             }
 
-            return _npcManager.IsDogTargetValid(
+            return _npcManager.IsHostileTargetValid(
                 target,
                 midpoint,
                 wallCheckStart,
@@ -1102,9 +1105,42 @@ namespace Civilization.World
         }
 
         /// <summary>
+        /// Applies a conscious defender's attack to a Dog or vampire target.
+        /// </summary>
+        internal bool TryDefenderAttackTarget(DefenderHandle handle, IDefenderTarget target, float damage)
+        {
+            if (target == null ||
+                !target.IsTargetable ||
+                !TryGetAvailableDefenderPosition(handle, out _))
+            {
+                return false;
+            }
+
+            if (target is WildMonster dog)
+            {
+                return TryDefenderAttackDog(handle, dog, damage);
+            }
+
+            return target.TakeDamageFromDefender(damage, handle);
+        }
+
+        /// <summary>
         /// Applies a Dog's retaliation damage through the runtime defense session.
         /// </summary>
         internal bool TryDogAttackDefender(DefenderHandle handle, float damage)
+        {
+            return ApplyDefenderDamage(handle, damage);
+        }
+
+        /// <summary>
+        /// Applies a vampire's attack through the runtime defense session.
+        /// </summary>
+        internal bool TryVampireAttackDefender(DefenderHandle handle, float damage)
+        {
+            return ApplyDefenderDamage(handle, damage);
+        }
+
+        private bool ApplyDefenderDamage(DefenderHandle handle, float damage)
         {
             if (_defense == null || !TryGetAvailableDefenderPosition(handle, out _))
             {
@@ -1123,6 +1159,37 @@ namespace Civilization.World
             }
 
             return true;
+        }
+
+        /// <summary>
+        /// Invokes the visitor for every conscious, currently assigned defender and its world position.
+        /// </summary>
+        internal void ForEachAvailableDefender(Action<DefenderHandle, Vector3> visitor)
+        {
+            if (visitor == null || _defense == null || State == null)
+            {
+                return;
+            }
+
+            for (int i = 0; i < State.GateGuardNpcIds.Count; i++)
+            {
+                string guardId = State.GateGuardNpcIds[i];
+                DefenderHandle guardHandle = DefenderHandle.ForGuard(guardId);
+                if (TryGetAvailableDefenderPosition(guardHandle, out Vector3 guardPosition))
+                {
+                    visitor(guardHandle, guardPosition);
+                }
+            }
+
+            string bossId = State.GateBossId;
+            if (!string.IsNullOrEmpty(bossId))
+            {
+                DefenderHandle bossHandle = DefenderHandle.ForBoss(bossId);
+                if (TryGetAvailableDefenderPosition(bossHandle, out Vector3 bossPosition))
+                {
+                    visitor(bossHandle, bossPosition);
+                }
+            }
         }
 
         private void HandleDefenderKnockedOut(DefenderHandle handle)

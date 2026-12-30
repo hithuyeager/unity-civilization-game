@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using Civilization.DayNight;
 using Civilization.Monsters;
 using Civilization.World;
 using UnityEngine;
@@ -84,6 +85,7 @@ namespace Civilization.Player
         private GameObject _fireVfx;
         private Material _fireVfxMaterial;
         private readonly HashSet<WildMonster> _fireTargets = new();
+        private readonly HashSet<VampireRaider> _fireVampireTargets = new();
         private Collider[] _fireOverlapHits;
         private Bounds _mapBounds;
         private bool _hasMapBounds;
@@ -1127,6 +1129,7 @@ namespace Civilization.Player
         {
             EnsureFireBuffer();
             _fireTargets.Clear();
+            _fireVampireTargets.Clear();
 
             Vector3 origin = transform.position;
             int hitCount = Physics.OverlapSphereNonAlloc(
@@ -1152,17 +1155,47 @@ namespace Civilization.Player
                 }
 
                 WildMonster monster = hit.GetComponentInParent<WildMonster>();
-                if (monster == null || !_fireTargets.Add(monster))
+                if (monster != null)
+                {
+                    if (!_fireTargets.Add(monster))
+                    {
+                        continue;
+                    }
+
+                    if (!DragonFireRules.IsHostileTarget(monster.Data, monster.IsDead))
+                    {
+                        continue;
+                    }
+
+                    Vector3 monsterPosition = monster.transform.position;
+                    float monsterDx = monsterPosition.x - origin.x;
+                    float monsterDz = monsterPosition.z - origin.z;
+                    float monsterDistanceSquared = monsterDx * monsterDx + monsterDz * monsterDz;
+                    if (monsterDistanceSquared > fireRange * fireRange)
+                    {
+                        continue;
+                    }
+
+                    monster.TakeDamage(fireDamage);
+                    damagedAnyTarget = true;
+                    if (monsterDistanceSquared < nearestDistanceSquared)
+                    {
+                        nearestDistanceSquared = monsterDistanceSquared;
+                        nearestTargetPoint = monsterPosition;
+                    }
+
+                    continue;
+                }
+
+                VampireRaider vampire = hit.GetComponentInParent<VampireRaider>();
+                if (vampire == null ||
+                    !vampire.IsAlive ||
+                    !_fireVampireTargets.Add(vampire))
                 {
                     continue;
                 }
 
-                if (!DragonFireRules.IsHostileTarget(monster.Data, monster.IsDead))
-                {
-                    continue;
-                }
-
-                Vector3 targetPosition = monster.transform.position;
+                Vector3 targetPosition = vampire.transform.position;
                 float dx = targetPosition.x - origin.x;
                 float dz = targetPosition.z - origin.z;
                 float distanceSquared = dx * dx + dz * dz;
@@ -1171,7 +1204,7 @@ namespace Civilization.Player
                     continue;
                 }
 
-                monster.TakeDamage(fireDamage);
+                vampire.TakeDamage(fireDamage);
                 damagedAnyTarget = true;
                 if (distanceSquared < nearestDistanceSquared)
                 {

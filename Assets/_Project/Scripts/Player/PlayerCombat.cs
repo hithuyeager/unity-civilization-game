@@ -1,3 +1,4 @@
+using Civilization.DayNight;
 using Civilization.Monsters;
 using UnityEngine;
 using UnityEngine.InputSystem;
@@ -107,10 +108,25 @@ namespace Civilization.Player
             }
 
             WildMonster nearestMonster = FindNearestMonster(out float monsterDistanceSquared);
+            VampireRaider nearestVampire = FindNearestVampire(out float vampireDistanceSquared);
             Boss nearestBoss = FindNearestBoss(out float bossDistanceSquared);
 
+            bool useMonster = nearestMonster != null &&
+                              (nearestVampire == null || monsterDistanceSquared <= vampireDistanceSquared);
+            float nearestHostileDistanceSquared = float.PositiveInfinity;
+            if (nearestMonster != null)
+            {
+                nearestHostileDistanceSquared = monsterDistanceSquared;
+            }
+
+            if (nearestVampire != null && vampireDistanceSquared < nearestHostileDistanceSquared)
+            {
+                nearestHostileDistanceSquared = vampireDistanceSquared;
+            }
+
+            bool hasHostile = nearestMonster != null || nearestVampire != null;
             if (nearestBoss != null &&
-                (nearestMonster == null || bossDistanceSquared < monsterDistanceSquared))
+                (!hasHostile || bossDistanceSquared < nearestHostileDistanceSquared))
             {
                 nearestBoss.TakeDamage(BossDamage);
                 return;
@@ -133,9 +149,13 @@ namespace Civilization.Player
             _lastAttackTime = Time.time;
             _comboIndex = (_comboIndex + 1) % 3;
 
-            if (nearestMonster != null)
+            if (useMonster)
             {
                 nearestMonster.TakeDamage(damage);
+            }
+            else if (nearestVampire != null)
+            {
+                nearestVampire.TakeDamage(damage);
             }
         }
 
@@ -172,6 +192,41 @@ namespace Civilization.Player
             }
 
             return nearestMonster;
+        }
+
+        private VampireRaider FindNearestVampire(out float nearestDistanceSquared)
+        {
+            int hitCount = Physics.OverlapSphereNonAlloc(
+                transform.position,
+                attackRange,
+                _overlapResults);
+
+            VampireRaider nearestVampire = null;
+            nearestDistanceSquared = attackRange * attackRange;
+
+            for (int i = 0; i < hitCount; i++)
+            {
+                Collider hit = _overlapResults[i];
+                if (hit == null)
+                {
+                    continue;
+                }
+
+                VampireRaider vampire = hit.GetComponentInParent<VampireRaider>();
+                if (vampire == null || !vampire.IsAlive)
+                {
+                    continue;
+                }
+
+                float distanceSquared = (vampire.transform.position - transform.position).sqrMagnitude;
+                if (distanceSquared <= nearestDistanceSquared)
+                {
+                    nearestDistanceSquared = distanceSquared;
+                    nearestVampire = vampire;
+                }
+            }
+
+            return nearestVampire;
         }
 
         private Boss FindNearestBoss(out float nearestDistanceSquared)

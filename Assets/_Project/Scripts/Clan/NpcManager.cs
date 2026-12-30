@@ -1,4 +1,5 @@
 using Civilization.Building;
+using Civilization.DayNight;
 using Civilization.Monsters;
 using Civilization.Player;
 using Civilization.UI;
@@ -50,7 +51,7 @@ namespace Civilization.Clan
             public GameObject NpcObject;
             public Vector3 PostPosition;
             public Quaternion PostRotation;
-            public WildMonster Target;
+            public IDefenderTarget Target;
             public bool ReturningToPost;
             public float AttackCooldownRemaining;
             public UnitHealthBar HealthBar;
@@ -150,13 +151,18 @@ namespace Civilization.Clan
             }
 
             WildMonster[] monsters = FindObjectsByType<WildMonster>(FindObjectsInactive.Exclude);
+            VampireRaider[] vampires = FindObjectsByType<VampireRaider>(FindObjectsInactive.Exclude);
             foreach (GuardState guard in _guardStates.Values)
             {
-                UpdateGuard(guard, monsters, deltaTime);
+                UpdateGuard(guard, monsters, vampires, deltaTime);
             }
         }
 
-        private void UpdateGuard(GuardState guard, WildMonster[] monsters, float deltaTime)
+        private void UpdateGuard(
+            GuardState guard,
+            WildMonster[] monsters,
+            VampireRaider[] vampires,
+            float deltaTime)
         {
             if (!IsGuardPresent(guard))
             {
@@ -177,12 +183,13 @@ namespace Civilization.Clan
             Vector3 currentPosition = guard.NpcObject.transform.position;
             currentPosition.y = guard.PostPosition.y;
 
-            WildMonster target = guard.Target;
+            IDefenderTarget target = guard.Target;
             if (target != null)
             {
-                if (!IsLivingDog(target) ||
-                    IsBeyondLeash(guard, target.transform.position) ||
-                    IsPathBlocked(currentPosition, target.transform.position))
+                Vector3 targetPosition = target.TargetPosition;
+                if (!IsHostileTarget(target) ||
+                    IsBeyondLeash(guard, targetPosition) ||
+                    IsPathBlocked(currentPosition, targetPosition))
                 {
                     BeginGuardReturn(guard);
                 }
@@ -202,7 +209,7 @@ namespace Civilization.Clan
             }
 
             SnapGuardToPost(guard);
-            WildMonster spotted = FindDogTarget(guard, monsters);
+            IDefenderTarget spotted = FindHostileTarget(guard, monsters, vampires);
             if (spotted != null)
             {
                 guard.Target = spotted;
@@ -214,10 +221,10 @@ namespace Civilization.Clan
         private void UpdateGuardChase(
             GuardState guard,
             Vector3 currentPosition,
-            WildMonster target,
+            IDefenderTarget target,
             float deltaTime)
         {
-            Vector3 targetPosition = target.transform.position;
+            Vector3 targetPosition = target.TargetPosition;
             FacePosition(guard.NpcObject, currentPosition, targetPosition);
             float distance = FlatDistance(currentPosition, targetPosition);
             if (distance <= guardAttackRange)
@@ -227,7 +234,7 @@ namespace Civilization.Clan
                 {
                     DefenderHandle handle = DefenderHandle.ForGuard(guard.StableId);
                     if (_gateDefense == null ||
-                        !_gateDefense.TryDefenderAttackDog(handle, target, attackDamage))
+                        !_gateDefense.TryDefenderAttackTarget(handle, target, attackDamage))
                     {
                         if (!IsGuardConscious(guard))
                         {
@@ -237,10 +244,13 @@ namespace Civilization.Clan
                     else
                     {
                         guard.AttackCooldownRemaining = guardAttackInterval;
+                        string targetName = target is WildMonster dog && dog.Data != null
+                            ? dog.Data.Species.ToString()
+                            : "Vampire";
                         Debug.Log(
-                            $"Gate guard attacked {target.Data.Species} for {attackDamage} damage.",
+                            $"Gate guard attacked {targetName} for {attackDamage} damage.",
                             guard.NpcObject);
-                        if (!IsLivingDog(target))
+                        if (!IsHostileTarget(target))
                         {
                             BeginGuardReturn(guard);
                         }
@@ -335,13 +345,130 @@ namespace Civilization.Clan
             return currentPosition;
         }
 
-        private WildMonster FindDogTarget(GuardState guard, WildMonster[] monsters)
+        private IDefenderTarget FindHostileTarget(
+            GuardState guard,
+            WildMonster[] monsters,
+            VampireRaider[] vampires)
         {
-            return FindNearestDogTarget(
+            return FindNearestHostileTarget(
                 guard.PostPosition,
                 guard.PostPosition,
                 guardDetectionRange,
-                monsters);
+                monsters,
+                vampires);
+        }
+
+        /// <summary>
+        /// Finds the nearest living Dog or vampire within range of the center whose path is clear.
+        /// </summary>
+        public IDefenderTarget FindNearestHostileTarget(
+            Vector3 rangeCenter,
+            Vector3 wallCheckStart,
+            float range,
+            WildMonster[] monsters,
+            VampireRaider[] vampires)
+        {
+            float maxDistanceSq = Mathf.Max(0f, range) * Mathf.Max(0f, range);
+            IDefenderTarget bestTarget = null;
+            float bestDistanceSq = float.PositiveInfinity;
+            if (monsters != null)
+            {
+                for (int i = 0; i < monsters.Length; i++)
+                {
+                    WildMonster monster = monsters[i];
+                    if (!IsLivingDog(monster))
+                    {
+                        continue;
+                    }
+
+                    ConsiderHostileTarget(
+                        monster,
+                        monster.transform.position,
+                        rangeCenter,
+                        wallCheckStart,
+                        maxDistanceSq,
+                        ref bestTarget,
+                        ref bestDistanceSq);
+                }
+            }
+
+            if (vampires != null)
+            {
+                for (int i = 0; i < vampires.Length; i++)
+                {
+                    VampireRaider vampire = vampires[i];
+                    if (vampire == null || !vampire.IsAlive)
+                    {
+                        continue;
+                    }
+
+                    ConsiderHostileTarget(
+                        vampire,
+                        vampire.TargetPosition,
+                        rangeCenter,
+                        wallCheckStart,
+                        maxDistanceSq,
+                        ref bestTarget,
+                        ref bestDistanceSq);
+                }
+            }
+
+            return bestTarget;
+        }
+
+        private void ConsiderHostileTarget(
+            IDefenderTarget target,
+            Vector3 targetPosition,
+            Vector3 rangeCenter,
+            Vector3 wallCheckStart,
+            float maxDistanceSq,
+            ref IDefenderTarget bestTarget,
+            ref float bestDistanceSq)
+        {
+            float deltaX = targetPosition.x - rangeCenter.x;
+            float deltaZ = targetPosition.z - rangeCenter.z;
+            float distanceSq = deltaX * deltaX + deltaZ * deltaZ;
+            if (distanceSq > maxDistanceSq || distanceSq >= bestDistanceSq)
+            {
+                return;
+            }
+
+            if (IsPathBlocked(wallCheckStart, targetPosition))
+            {
+                return;
+            }
+
+            bestTarget = target;
+            bestDistanceSq = distanceSq;
+        }
+
+        /// <summary>
+        /// Returns whether a Dog or vampire is within range of the center and has a clear path.
+        /// </summary>
+        public bool IsHostileTargetValid(
+            IDefenderTarget target,
+            Vector3 rangeCenter,
+            Vector3 wallCheckStart,
+            float range)
+        {
+            if (!IsHostileTarget(target))
+            {
+                return false;
+            }
+
+            Vector3 targetPosition = target.TargetPosition;
+            if (FlatDistance(rangeCenter, targetPosition) > Mathf.Max(0f, range))
+            {
+                return false;
+            }
+
+            return !IsPathBlocked(wallCheckStart, targetPosition);
+        }
+
+        private bool IsHostileTarget(IDefenderTarget target)
+        {
+            return target != null && target.IsTargetable && IsLivingDog(target as WildMonster) ||
+                   target is VampireRaider vampire && vampire != null && vampire.IsAlive;
         }
 
         /// <summary>
@@ -659,14 +786,22 @@ namespace Civilization.Clan
         /// </summary>
         public bool IsGuardTargeting(WildMonster monster)
         {
-            if (!IsLivingDog(monster))
+            return IsLivingDog(monster) && IsGuardTargeting((IDefenderTarget)monster);
+        }
+
+        /// <summary>
+        /// Returns whether any stationed guard is currently holding the specified hostile target within its range and clear path.
+        /// </summary>
+        public bool IsGuardTargeting(IDefenderTarget target)
+        {
+            if (!IsHostileTarget(target))
             {
                 return false;
             }
 
             foreach (GuardState guard in _guardStates.Values)
             {
-                if (!IsGuardConscious(guard) || guard.Target != monster)
+                if (!IsGuardConscious(guard) || !ReferenceEquals(guard.Target, target))
                 {
                     continue;
                 }
@@ -674,7 +809,7 @@ namespace Civilization.Clan
                 Vector3 guardPosition = guard.NpcObject != null
                     ? guard.NpcObject.transform.position
                     : guard.PostPosition;
-                Vector3 targetPosition = monster.transform.position;
+                Vector3 targetPosition = target.TargetPosition;
                 if (!IsBeyondLeash(guard, targetPosition) &&
                     !IsPathBlocked(guardPosition, targetPosition))
                 {
@@ -695,6 +830,25 @@ namespace Civilization.Clan
                 return;
             }
 
+            ForEachGuardTarget((IDefenderTarget target) =>
+            {
+                if (target is WildMonster monster && IsLivingDog(monster))
+                {
+                    visitor(monster);
+                }
+            });
+        }
+
+        /// <summary>
+        /// Invokes the visitor for each Dog or vampire currently held as a valid target by a stationed guard.
+        /// </summary>
+        public void ForEachGuardTarget(Action<IDefenderTarget> visitor)
+        {
+            if (visitor == null)
+            {
+                return;
+            }
+
             foreach (GuardState guard in _guardStates.Values)
             {
                 if (!IsGuardConscious(guard))
@@ -702,8 +856,8 @@ namespace Civilization.Clan
                     continue;
                 }
 
-                WildMonster target = guard.Target;
-                if (!IsLivingDog(target))
+                IDefenderTarget target = guard.Target;
+                if (!IsHostileTarget(target))
                 {
                     continue;
                 }
@@ -711,7 +865,7 @@ namespace Civilization.Clan
                 Vector3 guardPosition = guard.NpcObject != null
                     ? guard.NpcObject.transform.position
                     : guard.PostPosition;
-                Vector3 targetPosition = target.transform.position;
+                Vector3 targetPosition = target.TargetPosition;
                 if (IsBeyondLeash(guard, targetPosition) ||
                     IsPathBlocked(guardPosition, targetPosition))
                 {

@@ -10,7 +10,7 @@ namespace Civilization.Monsters
     /// <summary>
     /// A simple wandering world visual backed by decoupled monster state.
     /// </summary>
-    public sealed class WildMonster : MonoBehaviour
+    public sealed class WildMonster : MonoBehaviour, IDefenderTarget
     {
         private const float BoundaryPadding = 2f;
         private const float FleeDistance = 12f;
@@ -100,6 +100,15 @@ namespace Civilization.Monsters
         public bool IsFleeing => _isFleeing;
         public bool IsChasing => _combatTarget != DogCombatTarget.None;
         public bool IsWindingUp => _isWindingUp;
+
+        Vector3 IDefenderTarget.TargetPosition => transform.position;
+        bool IDefenderTarget.IsTargetable =>
+            data != null &&
+            data.Species == MonsterSpecies.Dog &&
+            !data.IsCaptured &&
+            !_isDead;
+        bool IDefenderTarget.TakeDamageFromDefender(float amount, DefenderHandle attacker) =>
+            TakeDamageFromDefender(amount, attacker);
 
         private void Start()
         {
