@@ -1,3 +1,4 @@
+using Civilization.Clan;
 using Civilization.Monsters;
 using UnityEngine;
 
@@ -26,6 +27,7 @@ namespace Civilization.World
         private float _attackDistance = 3f;
         private float _moveSpeed = 6f;
         private float _flightHeight = 4f;
+        private int _clanLevel = ClanCombatScaling.MinClanLevel;
         private float _attackCooldownRemaining;
 
         public WildMonster Target => _target;
@@ -41,7 +43,8 @@ namespace Civilization.World
             float attackInterval,
             float attackDistance,
             float moveSpeed,
-            float flightHeight)
+            float flightHeight,
+            int clanLevel)
         {
             _motion = motion;
             _rangeFromPost = Mathf.Max(0f, rangeFromPost);
@@ -50,7 +53,19 @@ namespace Civilization.World
             _attackDistance = Mathf.Max(0f, attackDistance);
             _moveSpeed = Mathf.Max(0f, moveSpeed);
             _flightHeight = Mathf.Max(0f, flightHeight);
+            SetClanLevel(clanLevel);
             ResetToPost();
+        }
+
+        /// <summary>
+        /// Updates the clan level used for damage without changing the base attack damage.
+        /// </summary>
+        public void SetClanLevel(int clanLevel)
+        {
+            _clanLevel = Mathf.Clamp(
+                clanLevel,
+                ClanCombatScaling.MinClanLevel,
+                ClanCombatScaling.MaxClanLevel);
         }
 
         /// <summary>
@@ -161,9 +176,10 @@ namespace Civilization.World
                 FlatDistance(currentPosition, targetPosition) <= _attackDistance)
             {
                 FaceTarget(targetPosition);
-                if (_attackCooldownRemaining <= 0f && _attackDamage > 0f)
+                float attackDamage = ClanCombatScaling.ScaleDamage(_attackDamage, _clanLevel);
+                if (_attackCooldownRemaining <= 0f && attackDamage > 0f)
                 {
-                    target.TakeDamage(_attackDamage);
+                    target.TakeDamage(attackDamage);
                     _attackCooldownRemaining = _attackInterval;
                     if (!IsLivingDog(target))
                     {

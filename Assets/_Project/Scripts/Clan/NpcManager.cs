@@ -21,7 +21,7 @@ namespace Civilization.Clan
         [SerializeField, Min(0f)] private float guardDetectionRange = 10f;
         [SerializeField, Min(0f)] private float guardLeashRange = 15f;
         [SerializeField, Min(0f)] private float guardAttackRange = 2f;
-        [SerializeField, Min(0f)] private float guardAttackDamage = 10f;
+        [SerializeField, Min(0f)] private float guardAttackDamage = 20f;
         [SerializeField, Min(0.01f)] private float guardAttackInterval = 1.5f;
         [SerializeField, Min(0f)] private float guardMoveSpeed = 2.5f;
 
@@ -58,6 +58,7 @@ namespace Civilization.Clan
         private LandPurchaseManager _landPurchaseManager;
         private BuildManager _buildManager;
         private PlayerInventory _playerInventory;
+        private ThirdPersonLandMover _playerMover;
 
         /// <summary>
         /// Raised when a friendly NPC visual has been created.
@@ -102,6 +103,7 @@ namespace Civilization.Clan
         {
             _landPurchaseManager = FindAnyObjectByType<LandPurchaseManager>();
             _buildManager = GetComponent<BuildManager>();
+            _playerMover = FindAnyObjectByType<ThirdPersonLandMover>();
             PlayerGatherer gatherer = GetComponent<PlayerGatherer>();
             if (gatherer != null)
             {
@@ -189,12 +191,16 @@ namespace Civilization.Clan
             float distance = FlatDistance(currentPosition, targetPosition);
             if (distance <= guardAttackRange)
             {
-                if (guard.AttackCooldownRemaining <= 0f && guardAttackDamage > 0f)
+                int clanLevel = _playerMover != null && _playerMover.State != null
+                    ? _playerMover.State.ClanLevel
+                    : ClanCombatScaling.MinClanLevel;
+                float attackDamage = ClanCombatScaling.ScaleDamage(guardAttackDamage, clanLevel);
+                if (guard.AttackCooldownRemaining <= 0f && attackDamage > 0f)
                 {
-                    target.TakeDamage(guardAttackDamage);
+                    target.TakeDamage(attackDamage);
                     guard.AttackCooldownRemaining = guardAttackInterval;
                     Debug.Log(
-                        $"Gate guard attacked {target.Data.Species} for {guardAttackDamage} damage.",
+                        $"Gate guard attacked {target.Data.Species} for {attackDamage} damage.",
                         guard.NpcObject);
                     if (!IsLivingDog(target))
                     {

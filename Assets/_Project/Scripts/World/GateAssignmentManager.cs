@@ -26,9 +26,9 @@ namespace Civilization.World
         [SerializeField, Min(0f)] private float bossClearance = 0.25f;
         [Header("Gate boss combat")]
         [SerializeField, Min(0f)] private float bossFightRange = 15f;
-        [SerializeField, Min(0f)] private float bossFightDamage = 15f;
-        [SerializeField, Min(0.01f)] private float bossFightAttackInterval = 2f;
-        [SerializeField, Min(0f)] private float bossFightAttackDistance = 3f;
+        [SerializeField, Min(0f)] private float bossFightDamage = 80f;
+        [SerializeField, Min(0.01f)] private float bossFightAttackInterval = 3f;
+        [SerializeField, Min(0f)] private float bossFightAttackDistance = 5f;
         [SerializeField, Min(0f)] private float bossFightMoveSpeed = 6f;
         [SerializeField, Min(0f)] private float bossFightHeight = 4f;
         [SerializeField, Min(0f)] private float bossSoloTriggerRange = 10f;
@@ -200,6 +200,12 @@ namespace Civilization.World
             {
                 _bossFightSource = BossFightSource.None;
                 return;
+            }
+
+            GameState state = State;
+            if (state != null)
+            {
+                _bossDefender.SetClanLevel(state.ClanLevel);
             }
 
             if (!_bossDefender.IsEngaged)
@@ -560,7 +566,8 @@ namespace Civilization.World
                     bossFightAttackInterval,
                     bossFightAttackDistance,
                     bossFightMoveSpeed,
-                    bossFightHeight);
+                    bossFightHeight,
+                    state.ClanLevel);
                 created = true;
             }
 

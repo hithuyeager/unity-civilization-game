@@ -651,6 +651,13 @@ MonoBehaviour:
   bossMaxDepth: 2.4
   minimumBossScale: 0.15
   bossClearance: 0.25
+  bossFightRange: 15
+  bossFightDamage: 80
+  bossFightAttackInterval: 3
+  bossFightAttackDistance: 5
+  bossFightMoveSpeed: 6
+  bossFightHeight: 4
+  bossSoloTriggerRange: 10
 --- !u!1 &410087039
 GameObject:
   m_ObjectHideFlags: 0
@@ -1208,6 +1215,12 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 5f467560baf841b3aaa6abc8119cba2a, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::Civilization.Clan.NpcManager
+  guardDetectionRange: 10
+  guardLeashRange: 15
+  guardAttackRange: 2
+  guardAttackDamage: 20
+  guardAttackInterval: 1.5
+  guardMoveSpeed: 2.5
 --- !u!114 &1486251851
 MonoBehaviour:
   m_ObjectHideFlags: 0
