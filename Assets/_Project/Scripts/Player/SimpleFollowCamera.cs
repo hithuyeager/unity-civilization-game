@@ -30,6 +30,12 @@ namespace Civilization.Player
         public float SmoothTime => smoothTime;
         public float MinimumDistance => minimumDistance;
 
+        public void SetTarget(Transform t)
+        {
+            target = t;
+            SnapToTarget();
+        }
+
         /// <summary>
         /// Prevents mouse look while a clickable UI panel owns the pointer.
         /// </summary>

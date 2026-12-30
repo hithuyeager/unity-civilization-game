@@ -3,7 +3,8 @@
     "rootNamespace": "Civilization",
     "references": [
         "Project.Core",
-        "Unity.InputSystem"
+        "Unity.InputSystem",
+        "Unity.Netcode.Runtime"
     ],
     "includePlatforms": [],
     "excludePlatforms": [],
