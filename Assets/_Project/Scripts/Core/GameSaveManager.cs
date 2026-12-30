@@ -69,6 +69,7 @@ namespace Civilization.Core
         }
 
         private ThirdPersonLandMover _playerMover;
+        private DragonFlightController _dragonFlightController;
         private PlayerGatherer _playerGatherer;
         private HexGridManager _gridManager;
         private BuildManager _buildManager;
@@ -92,6 +93,7 @@ namespace Civilization.Core
         private void Awake()
         {
             _playerMover = GetComponent<ThirdPersonLandMover>();
+            _dragonFlightController = GetComponent<DragonFlightController>();
             _playerGatherer = GetComponent<PlayerGatherer>();
             if (_playerMover == null || _playerGatherer == null)
             {
@@ -886,6 +888,7 @@ namespace Civilization.Core
             state.SetEnergy(loadedState.Energy);
             state.SetHealth(loadedState.Health);
             _playerMover.transform.position = state.Position;
+            _dragonFlightController?.ResetForLoad();
         }
 
         private void ResetNewGameState()
@@ -916,6 +919,7 @@ namespace Civilization.Core
             state.GateEdgeIndex = 0;
             state.GateGuardNpcIds.Clear();
             state.GateBossId = "";
+            _dragonFlightController?.ResetForLoad();
         }
 
         private void RestoreWorld()

@@ -27,6 +27,7 @@ namespace Civilization.UI
         private PlayerGatherer _playerGatherer;
         private LandPurchaseManager _landPurchaseManager;
         private GateAssignmentManager _gateAssignmentManager;
+        private DragonFlightController _dragonController;
         private GameSaveManager _saveManager;
         private GUIStyle _readoutStyle;
         private float _health;
@@ -63,6 +64,11 @@ namespace Civilization.UI
             _playerGatherer = playerMover.GetComponent<PlayerGatherer>();
             _landPurchaseManager = FindAnyObjectByType<LandPurchaseManager>();
             _gateAssignmentManager = playerMover.GetComponent<GateAssignmentManager>();
+            _dragonController = playerMover.DragonController;
+            if (_dragonController == null)
+            {
+                _dragonController = playerMover.GetComponent<DragonFlightController>();
+            }
             _saveManager = playerMover.GetComponent<GameSaveManager>();
             if (_saveManager == null)
             {
@@ -229,6 +235,7 @@ namespace Civilization.UI
 
             DrawBar(new Rect(20f, 20f, 260f, 24f), "Health", _health, _maxHealth, HealthColor);
             DrawBar(new Rect(20f, 50f, 260f, 24f), "Energy", _energy, _maxEnergy, EnergyColor);
+            DrawDragonStatus();
             DrawWallStatus();
             DrawInventory();
             DrawInventoryPanel();
@@ -307,9 +314,9 @@ namespace Civilization.UI
 
             if (_helpVisible)
             {
-                Rect helpRect = new Rect(Screen.width - 330f, 20f, 310f, 368f);
+                Rect helpRect = new Rect(Screen.width - 330f, 20f, 310f, 454f);
                 GUI.Box(helpRect, "Controls (H to close)");
-                GUI.Label(new Rect(helpRect.x + 12f, helpRect.y + 32f, 286f, 314f),
+                GUI.Label(new Rect(helpRect.x + 12f, helpRect.y + 32f, 286f, 400f),
                     "B - Place Home\n" +
                     "L - Buy hex at player position\n" +
                     "U - Upgrade clan\n" +
@@ -327,6 +334,11 @@ namespace Civilization.UI
                     "F - Restore near Home\n" +
                     "P - Gate assignments (near gate)\n" +
                     "K - Change nearby house gatherer\n" +
+                    "X - Call/dismiss Dragon\n" +
+                    "Z - Mount/dismount Dragon\n" +
+                    "Space - Take off / ascend on Dragon\n" +
+                    "LeftCtrl - Descend on Dragon\n" +
+                    "J - Dragon fire while mounted\n" +
                     "I - Inventory",
                     _readoutStyle);
             }
@@ -356,6 +368,81 @@ namespace Civilization.UI
             }
 
             DrawGateAssignmentPanel();
+        }
+
+        /// <summary>
+        /// The Dragon Flight HUD is only shown while the player is mounted on the Dragon.
+        /// </summary>
+        public static bool ShouldShowDragonFlightHud(DragonFlightController controller)
+        {
+            return controller != null && controller.IsMounted;
+        }
+
+        private void DrawDragonStatus()
+        {
+            if (_state == null || !ShouldShowDragonFlightHud(_dragonController))
+            {
+                return;
+            }
+
+            bool captured = _state.IsBossCaptured(BossIds.Dragon);
+            bool active = _dragonController.IsActive;
+            if (!captured && !active)
+            {
+                return;
+            }
+
+            float energy = Mathf.Clamp01(_dragonController.Energy);
+            Color barColor = _dragonController.IsLowEnergy
+                ? new Color(0.92f, 0.48f, 0.12f)
+                : new Color(0.58f, 0.28f, 0.78f);
+            DrawBar(new Rect(320f, 20f, 260f, 24f), "Dragon Flight", energy, 1f, barColor);
+
+            string status;
+            if (_dragonController.IsLockedOut)
+            {
+                status = $"Resting: {_dragonController.LockoutRemaining:0.0}s - climb after recovery";
+            }
+            else if (_dragonController.IsGliding)
+            {
+                status = "Forced glide - landing required, fire disabled";
+            }
+            else if (_dragonController.IsAirborne)
+            {
+                status = _dragonController.IsLowEnergy
+                    ? "LOW ENERGY - land soon (forced glide at 0%)"
+                    : $"Flying at {energy * 100f:0}% - Space ascend, LeftCtrl descend";
+            }
+            else
+            {
+                switch (_dragonController.Phase)
+                {
+                    case DragonFlightPhase.Stored:
+                        status = "Captured - X to call Dragon";
+                        break;
+                    case DragonFlightPhase.Called:
+                        status = "Called - Z to mount, X to dismiss";
+                        break;
+                    default:
+                        status = "Landed - Z dismount, Space take off";
+                        break;
+                }
+
+                if (_dragonController.IsLowEnergy)
+                {
+                    status = $"LOW ENERGY ({energy * 100f:0}%) - grounded recharge";
+                }
+            }
+
+            GUI.Label(new Rect(320f, 48f, 520f, 22f), status, _readoutStyle);
+
+            if (active)
+            {
+                string cooldown = _dragonController.CooldownRemaining > 0f
+                    ? $"Fire cooldown: {_dragonController.CooldownRemaining:0.0}s"
+                    : "J - Fire burst (15% flight energy)";
+                GUI.Label(new Rect(320f, 70f, 520f, 22f), cooldown, _readoutStyle);
+            }
         }
 
         private void DrawWallStatus()

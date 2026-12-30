@@ -717,7 +717,10 @@ namespace Civilization.Monsters
 
         private bool UpdatePlayerCombat(float deltaTime)
         {
-            if (_playerTransform == null || _playerState == null || _playerState.Health <= 0f)
+            if (_playerTransform == null ||
+                _playerState == null ||
+                _playerState.Health <= 0f ||
+                IsPlayerAirborneOnDragon())
             {
                 StopPlayerCombat();
                 return false;
@@ -816,12 +819,21 @@ namespace Civilization.Monsters
 
         private bool CanDogHitPlayer(float distance, bool blocked)
         {
-            if (blocked || distance > attackRange || _playerState == null || _playerState.Health <= 0f)
+            if (blocked ||
+                distance > attackRange ||
+                _playerState == null ||
+                _playerState.Health <= 0f ||
+                IsPlayerAirborneOnDragon())
             {
                 return false;
             }
 
             return _playerCombat == null || !_playerCombat.IsInvulnerable;
+        }
+
+        private bool IsPlayerAirborneOnDragon()
+        {
+            return _playerMover != null && _playerMover.IsDragonAirborne;
         }
 
         private void FaceTarget(Vector3 targetPosition)

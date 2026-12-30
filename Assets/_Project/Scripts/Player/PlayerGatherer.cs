@@ -67,7 +67,8 @@ namespace Civilization.Player
                 UseConsumable(ItemIds.HealingHerb);
             }
 
-            if (!keyboard.eKey.wasPressedThisFrame)
+            if (!keyboard.eKey.wasPressedThisFrame ||
+                (_playerMover != null && _playerMover.IsDragonMounted))
             {
                 return;
             }

@@ -326,6 +326,14 @@ MonoBehaviour:
   offset: {x: 0, y: 5, z: -9}
   yawSpeed: 120
   smoothTime: 0.12
+  lookAtHeight: 1.4
+  collisionMask:
+    serializedVersion: 2
+    m_Bits: 4294967295
+  collisionRadius: 0.3
+  collisionPadding: 0.2
+  minimumDistance: 1.2
+  collisionBufferSize: 32
 --- !u!1 &354706920
 GameObject:
   m_ObjectHideFlags: 0
@@ -348,6 +356,7 @@ GameObject:
   - component: {fileID: 354706933}
   - component: {fileID: 354706934}
   - component: {fileID: 354706935}
+  - component: {fileID: 354706936}
   m_Layer: 0
   m_Name: player
   m_TagString: Untagged
@@ -658,6 +667,68 @@ MonoBehaviour:
   bossFightMoveSpeed: 6
   bossFightHeight: 4
   bossSoloTriggerRange: 10
+--- !u!114 &354706936
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 354706920}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 707600de734f473b9a3ee5907680caee, type: 3}
+  m_Name:
+  m_EditorClassIdentifier: Assembly-CSharp::Civilization.Player.DragonFlightController
+  playerMover: {fileID: 354706921}
+  gridManager: {fileID: 1486251847}
+  followCamera: {fileID: 330585548}
+  gateAssignmentManager: {fileID: 354706935}
+  bossSpawner: {fileID: 1486251852}
+  cameraPivot: {fileID: 330585546}
+  dragonVisualPrefab: {fileID: 100000, guid: db507b670d0f4cab919fa8e5e4dfc568, type: 3}
+  flightDurationSeconds: 60
+  lowEnergyWarningThreshold: 0.25
+  depletedLockoutSeconds: 10
+  landingRechargePerSecond: 0.1
+  shotEnergyCost: 0.15
+  shotCooldownSeconds: 2
+  groundMoveSpeed: 10
+  flightMoveSpeed: 14
+  ascendSpeed: 7
+  descendSpeed: 7
+  forcedGlideDescentSpeed: 6
+  takeoffLiftSpeed: 4
+  maxFlightAltitude: 30
+  turnSpeed: 12
+  gravity: -20
+  landingTriggerHeight: 0.35
+  callDistance: 3
+  dismountSideOffset: 1.8
+  fireRange: 18
+  fireDamage: 25
+  fireTargetMask:
+    serializedVersion: 2
+    m_Bits: 4294967295
+  fireOverlapBufferSize: 64
+  fireVisualDuration: 0.18
+  fireVisualColor: {r: 1, g: 0.45, b: 0.1, a: 1}
+  mapPlaneName: Plane (1)
+  mapBoundaryPadding: 6
+  landingMapPadding: 6
+  landingSearchRadius: 90
+  landingSearchStep: 2.5
+  landingSearchDirections: 12
+  landingClearanceRadius: 1
+  landingClearanceHeight: 2.2
+  landingProbeLift: 1
+  landingProbeDistance: 220
+  landingGroundNormal: 0.7
+  landingGroundBufferSize: 16
+  landingOverlapBufferSize: 64
+  placementConflictRadius: 4.5
+  mountedVisualOffset: {x: 0, y: -0.45, z: 0.25}
+  mountedVisualScale: {x: 2.4, y: 1, z: 3.2}
+  calledVisualOffset: {x: 0, y: -0.35, z: 0}
 --- !u!1 &410087039
 GameObject:
   m_ObjectHideFlags: 0

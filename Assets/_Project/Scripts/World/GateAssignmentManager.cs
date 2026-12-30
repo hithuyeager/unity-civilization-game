@@ -52,6 +52,7 @@ namespace Civilization.World
         private readonly HashSet<string> _stationedGuardIds = new(StringComparer.Ordinal);
         private readonly Collider[] _obstacleResults = new Collider[128];
         private ThirdPersonLandMover _playerMover;
+        private DragonFlightController _dragonFlightController;
         private NpcManager _npcManager;
         private LandPurchaseManager _landPurchaseManager;
         private BossSpawner _bossSpawner;
@@ -116,6 +117,7 @@ namespace Civilization.World
                 guardKnockoutSeconds,
                 bossRestSeconds);
             _playerMover = GetComponent<ThirdPersonLandMover>();
+            _dragonFlightController = GetComponent<DragonFlightController>();
             _npcManager = FindAnyObjectByType<NpcManager>();
             _landPurchaseManager = FindAnyObjectByType<LandPurchaseManager>();
             _bossSpawner = FindAnyObjectByType<BossSpawner>();
@@ -441,11 +443,44 @@ namespace Civilization.World
         }
 
         /// <summary>
+        /// Gets whether the supplied boss is currently assigned to gate duty.
+        /// </summary>
+        public bool IsBossAssigned(string bossId)
+        {
+            GameState state = State;
+            return state != null &&
+                   !string.IsNullOrWhiteSpace(bossId) &&
+                   string.Equals(state.GateBossId, bossId.Trim(), StringComparison.Ordinal);
+        }
+
+        /// <summary>
+        /// Gets whether the supplied gate boss is knocked out or resting from gate duty.
+        /// </summary>
+        public bool IsBossRestingOrDown(string bossId)
+        {
+            if (_defense == null || string.IsNullOrWhiteSpace(bossId))
+            {
+                return false;
+            }
+
+            DefenderHandle handle = DefenderHandle.ForBoss(bossId.Trim());
+            return _defense.IsDown(handle);
+        }
+
+        /// <summary>
         /// Assigns a captured boss to the gate and saves the change.
         /// </summary>
         public bool AssignBoss(string bossId)
         {
             GameState state = State;
+            if (string.Equals((bossId ?? "").Trim(), BossIds.Dragon, StringComparison.Ordinal) &&
+                _dragonFlightController != null &&
+                _dragonFlightController.IsActive)
+            {
+                Civilization.UI.PlayerVitalsHud.ShowRefusedAction("Dismiss the Dragon first");
+                return false;
+            }
+
             if (!_restored ||
                 state == null ||
                 !state.IsBossCaptured(bossId) ||

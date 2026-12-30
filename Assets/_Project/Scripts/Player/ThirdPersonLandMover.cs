@@ -34,6 +34,7 @@ namespace Civilization.Player
         private PlayerGatherer _playerGatherer;
         private BuildManager _buildManager;
         private GameSaveManager _saveManager;
+        private DragonFlightController _dragonController;
         private HomeBuilding _cachedHome;
         private Collider _cachedHomeCollider;
         private Vector3 _initialStartPosition;
@@ -63,8 +64,26 @@ namespace Civilization.Player
         /// <summary>
         /// Gets whether the player can currently mount an owned horse at the Stable.
         /// </summary>
+        public DragonFlightController DragonController => _dragonController;
+
+        /// <summary>
+        /// Gets whether the captured Dragon is currently called or mounted.
+        /// </summary>
+        public bool IsDragonActive => _dragonController != null && _dragonController.IsActive;
+
+        /// <summary>
+        /// Gets whether the player is currently mounted on the Dragon.
+        /// </summary>
+        public bool IsDragonMounted => _dragonController != null && _dragonController.IsMounted;
+
+        /// <summary>
+        /// Gets whether the player is airborne while mounted on the Dragon.
+        /// </summary>
+        public bool IsDragonAirborne => _dragonController != null && _dragonController.IsAirborne;
+
         public bool CanMountHorse =>
             !_isMounted &&
+            !IsDragonActive &&
             state != null &&
             state.HasStable &&
             _buildManager != null &&
@@ -104,6 +123,7 @@ namespace Civilization.Player
             _playerGatherer = GetComponent<PlayerGatherer>();
             _buildManager = GetComponent<BuildManager>();
             _saveManager = GetComponent<GameSaveManager>();
+            _dragonController = GetComponent<DragonFlightController>();
             _lastObservedHealth = state.Health;
             if (cameraPivot == null && Camera.main != null)
             {
@@ -137,12 +157,13 @@ namespace Civilization.Player
                 BeginHomeTeleport();
             }
 
-            if (kb.fKey.wasPressedThisFrame && _isNearHome)
+            bool dragonActive = IsDragonActive;
+            if (!dragonActive && kb.fKey.wasPressedThisFrame && _isNearHome)
             {
                 RestoreAtHome();
             }
 
-            if (kb.vKey.wasPressedThisFrame)
+            if (!dragonActive && kb.vKey.wasPressedThisFrame)
             {
                 if (_isMounted)
                 {
@@ -152,6 +173,15 @@ namespace Civilization.Player
                 {
                     TryMountHorse();
                 }
+            }
+
+            if (IsDragonMounted)
+            {
+                _dodgeRemaining = 0f;
+                _verticalVelocity = 0f;
+                state.Position = transform.position;
+                AdvanceHomeTeleportCast();
+                return;
             }
 
             float horizontal = 0f;

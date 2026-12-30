@@ -143,6 +143,19 @@ namespace Civilization.Building
                 return;
             }
 
+            if (playerMover.IsDragonActive)
+            {
+                if (keyboard.bKey.wasPressedThisFrame ||
+                    keyboard.nKey.wasPressedThisFrame ||
+                    keyboard.uKey.wasPressedThisFrame ||
+                    keyboard.gKey.wasPressedThisFrame)
+                {
+                    Civilization.UI.PlayerVitalsHud.ShowRefusedAction("Dismiss the Dragon first");
+                }
+
+                return;
+            }
+
             if (keyboard.bKey.wasPressedThisFrame)
             {
                 PlaceHome();
@@ -166,6 +179,11 @@ namespace Civilization.Building
 
         private void PlaceHome()
         {
+            if (IsBuildActionBlockedByDragon())
+            {
+                return;
+            }
+
             if (_homes.Count > 0)
             {
                 Debug.LogWarning("Only one Home is allowed.", this);
@@ -180,6 +198,11 @@ namespace Civilization.Building
 
             Vector3 forward = GetFlatForward();
             Vector3 groundPosition = GetGroundPosition(forward);
+            if (IsPlacementConflictingWithDragon(groundPosition))
+            {
+                return;
+            }
+
             if (!landPurchaseManager.TryGetHexAt(groundPosition, out HexCoord homeHex))
             {
                 Debug.Log("Cannot place a Home outside the hex grid.", this);
@@ -550,6 +573,11 @@ namespace Civilization.Building
 
         private void PlaceStable()
         {
+            if (IsBuildActionBlockedByDragon())
+            {
+                return;
+            }
+
             if (playerMover == null || landPurchaseManager == null)
             {
                 Debug.LogError("Stable placement requires player and land references.", this);
@@ -573,6 +601,11 @@ namespace Civilization.Building
 
             Vector3 forward = GetFlatForward();
             Vector3 groundPosition = GetGroundPosition(forward);
+            if (IsPlacementConflictingWithDragon(groundPosition))
+            {
+                return;
+            }
+
             if (!landPurchaseManager.TryGetHexAt(groundPosition, out HexCoord stableHex) ||
                 !landPurchaseManager.IsHexOwned(stableHex))
             {
@@ -681,6 +714,11 @@ namespace Civilization.Building
 
         private void PlaceNpcHouse()
         {
+            if (IsBuildActionBlockedByDragon())
+            {
+                return;
+            }
+
             if (npcManager == null)
             {
                 Debug.LogError("NPC House placement requires an NpcManager reference.", this);
@@ -703,6 +741,11 @@ namespace Civilization.Building
 
             Vector3 forward = GetFlatForward();
             Vector3 groundPosition = GetGroundPosition(forward);
+            if (IsPlacementConflictingWithDragon(groundPosition))
+            {
+                return;
+            }
+
             if (!landPurchaseManager.TryGetHexAt(groundPosition, out HexCoord houseHex) ||
                 !landPurchaseManager.IsHexOwned(houseHex))
             {
@@ -751,6 +794,11 @@ namespace Civilization.Building
         /// </summary>
         public bool TryUpgradeClan()
         {
+            if (IsBuildActionBlockedByDragon())
+            {
+                return false;
+            }
+
             if (playerMover == null)
             {
                 return false;
@@ -839,6 +887,29 @@ namespace Civilization.Building
                 Rotation = buildingTransform.rotation,
                 OwnerId = playerMover.State.OwnerId
             });
+        }
+
+        private bool IsBuildActionBlockedByDragon()
+        {
+            if (playerMover == null || !playerMover.IsDragonActive)
+            {
+                return false;
+            }
+
+            Civilization.UI.PlayerVitalsHud.ShowRefusedAction("Dismiss the Dragon first");
+            return true;
+        }
+
+        private bool IsPlacementConflictingWithDragon(Vector3 groundPosition)
+        {
+            DragonFlightController dragon = playerMover != null ? playerMover.DragonController : null;
+            if (dragon == null || !dragon.IsPositionNearActiveDragon(groundPosition))
+            {
+                return false;
+            }
+
+            Civilization.UI.PlayerVitalsHud.ShowRefusedAction("Too close to the Dragon");
+            return true;
         }
 
         private static float HorizontalDistanceSqrToFootprint(Vector3 worldPosition, Transform footprint)
