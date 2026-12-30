@@ -51,6 +51,7 @@ namespace Civilization.Core
             public int ClanLevel = 1;
             public List<Vector3> NpcHousePositions = new();
             public List<NpcIdentityRecord> NpcIdentities = new();
+            public List<NpcHouseGatherPreference> NpcHouseGatherPreferences = new();
             public List<WallDamageEntry> WallDamage = new();
             public bool HasGate;
             public HexCoord GateHex;
@@ -404,6 +405,26 @@ namespace Civilization.Core
                 }
             }
 
+            int savedPreferenceCount = saved.NpcHouseGatherPreferences != null
+                ? saved.NpcHouseGatherPreferences.Count
+                : 0;
+            if (savedPreferenceCount != state.NpcHouseGatherPreferences.Count)
+            {
+                return true;
+            }
+
+            for (int i = 0; i < savedPreferenceCount; i++)
+            {
+                NpcHouseGatherPreference savedPreference = saved.NpcHouseGatherPreferences[i];
+                NpcHouseGatherPreference loadedPreference = state.NpcHouseGatherPreferences[i];
+                if (savedPreference == null ||
+                    savedPreference.HousePosition != loadedPreference.HousePosition ||
+                    (savedPreference.ItemId ?? "") != loadedPreference.ItemId)
+                {
+                    return true;
+                }
+            }
+
             return false;
         }
 
@@ -434,6 +455,7 @@ namespace Civilization.Core
                     ? new List<Vector3>(state.NpcHousePositions)
                     : new List<Vector3>(),
                 NpcIdentities = CloneNpcIdentities(state.NpcIdentities),
+                NpcHouseGatherPreferences = CloneNpcHouseGatherPreferences(state.NpcHouseGatherPreferences),
                 WallDamage = state.WallDamage != null
                     ? new List<WallDamageEntry>(state.WallDamage)
                     : new List<WallDamageEntry>(),
@@ -480,6 +502,7 @@ namespace Civilization.Core
                     ? new List<Vector3>(savedState.NpcHousePositions)
                     : new List<Vector3>(),
                 NpcIdentities = CloneNpcIdentities(savedState.NpcIdentities),
+                NpcHouseGatherPreferences = CloneNpcHouseGatherPreferences(savedState.NpcHouseGatherPreferences),
                 WallDamage = savedState.WallDamage != null
                     ? new List<WallDamageEntry>(savedState.WallDamage)
                     : new List<WallDamageEntry>(),
@@ -846,6 +869,9 @@ namespace Civilization.Core
             state.NpcHousePositions.AddRange(loadedState.NpcHousePositions);
             state.NpcIdentities.Clear();
             state.NpcIdentities.AddRange(CloneNpcIdentities(loadedState.NpcIdentities));
+            state.NpcHouseGatherPreferences.Clear();
+            state.NpcHouseGatherPreferences.AddRange(
+                CloneNpcHouseGatherPreferences(loadedState.NpcHouseGatherPreferences));
             state.WallDamage.Clear();
             state.WallDamage.AddRange(loadedState.WallDamage);
             state.HasGate = loadedState.HasGate;
@@ -881,6 +907,7 @@ namespace Civilization.Core
             state.ClanLevel = 1;
             state.NpcHousePositions.Clear();
             state.NpcIdentities.Clear();
+            state.NpcHouseGatherPreferences.Clear();
             state.WallDamage.Clear();
             state.HasGate = false;
             state.GateHex = default;
@@ -980,6 +1007,33 @@ namespace Civilization.Core
                 {
                     StableId = identity.StableId,
                     HousePosition = identity.HousePosition
+                });
+            }
+
+            return copy;
+        }
+
+        private static List<NpcHouseGatherPreference> CloneNpcHouseGatherPreferences(
+            List<NpcHouseGatherPreference> preferences)
+        {
+            var copy = new List<NpcHouseGatherPreference>();
+            if (preferences == null)
+            {
+                return copy;
+            }
+
+            for (int i = 0; i < preferences.Count; i++)
+            {
+                NpcHouseGatherPreference preference = preferences[i];
+                if (preference == null)
+                {
+                    continue;
+                }
+
+                copy.Add(new NpcHouseGatherPreference
+                {
+                    HousePosition = preference.HousePosition,
+                    ItemId = preference.ItemId
                 });
             }
 

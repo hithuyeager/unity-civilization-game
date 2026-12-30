@@ -30,6 +30,13 @@ namespace Civilization.Player
     }
 
     [Serializable]
+    public sealed class NpcHouseGatherPreference
+    {
+        public Vector3 HousePosition;
+        public string ItemId;
+    }
+
+    [Serializable]
     public struct WallDamageEntry
     {
         public HexCoord Hex;
@@ -44,6 +51,7 @@ namespace Civilization.Player
         public List<HexCoord> OwnedHexes = new();
         public List<Vector3> NpcHousePositions = new();
         public List<NpcIdentityRecord> NpcIdentities = new();
+        public List<NpcHouseGatherPreference> NpcHouseGatherPreferences = new();
         public Vector3 HomePosition;
         public bool HasHome;
         public bool HasStable;
@@ -419,6 +427,55 @@ namespace Civilization.Player
             return true;
         }
 
+        /// <summary>
+        /// Gets the selected gather resource for a house, defaulting to Wood.
+        /// </summary>
+        public string GetHouseGatherItemId(Vector3 housePosition)
+        {
+            if (NpcHouseGatherPreferences != null)
+            {
+                for (int i = 0; i < NpcHouseGatherPreferences.Count; i++)
+                {
+                    NpcHouseGatherPreference preference = NpcHouseGatherPreferences[i];
+                    if (preference != null && preference.HousePosition == housePosition)
+                    {
+                        return NpcHouseGatherResources.Normalize(preference.ItemId);
+                    }
+                }
+            }
+
+            return NpcHouseGatherResources.DefaultItemId;
+        }
+
+        /// <summary>
+        /// Advances a house gatherer's selected resource to the next option and returns it.
+        /// </summary>
+        public string CycleHouseGatherItemId(Vector3 housePosition)
+        {
+            if (NpcHouseGatherPreferences == null)
+            {
+                NpcHouseGatherPreferences = new List<NpcHouseGatherPreference>();
+            }
+
+            string nextItemId = NpcHouseGatherResources.GetNext(GetHouseGatherItemId(housePosition));
+            for (int i = 0; i < NpcHouseGatherPreferences.Count; i++)
+            {
+                NpcHouseGatherPreference preference = NpcHouseGatherPreferences[i];
+                if (preference != null && preference.HousePosition == housePosition)
+                {
+                    preference.ItemId = nextItemId;
+                    return nextItemId;
+                }
+            }
+
+            NpcHouseGatherPreferences.Add(new NpcHouseGatherPreference
+            {
+                HousePosition = housePosition,
+                ItemId = nextItemId
+            });
+            return nextItemId;
+        }
+
         internal void EnsureInitialized()
         {
             if (Inventory == null)
@@ -439,6 +496,11 @@ namespace Civilization.Player
             if (NpcIdentities == null)
             {
                 NpcIdentities = new List<NpcIdentityRecord>();
+            }
+
+            if (NpcHouseGatherPreferences == null)
+            {
+                NpcHouseGatherPreferences = new List<NpcHouseGatherPreference>();
             }
 
             if (GateGuardNpcIds == null)
@@ -468,6 +530,7 @@ namespace Civilization.Player
 
             NormalizeBossState();
             NormalizeNpcIdentities();
+            NormalizeNpcHouseGatherPreferences();
             NormalizeGateAssignments();
 
             if (WallDamage == null)
@@ -585,6 +648,31 @@ namespace Civilization.Player
 
             NpcIdentities.Clear();
             NpcIdentities.AddRange(normalized);
+        }
+
+        private void NormalizeNpcHouseGatherPreferences()
+        {
+            var seenHouses = new HashSet<Vector3>();
+            int writeIndex = 0;
+            for (int i = 0; i < NpcHouseGatherPreferences.Count; i++)
+            {
+                NpcHouseGatherPreference preference = NpcHouseGatherPreferences[i];
+                if (preference == null || !seenHouses.Add(preference.HousePosition))
+                {
+                    continue;
+                }
+
+                preference.ItemId = NpcHouseGatherResources.Normalize(preference.ItemId);
+                NpcHouseGatherPreferences[writeIndex] = preference;
+                writeIndex++;
+            }
+
+            if (writeIndex < NpcHouseGatherPreferences.Count)
+            {
+                NpcHouseGatherPreferences.RemoveRange(
+                    writeIndex,
+                    NpcHouseGatherPreferences.Count - writeIndex);
+            }
         }
 
         private void NormalizeGateAssignments()

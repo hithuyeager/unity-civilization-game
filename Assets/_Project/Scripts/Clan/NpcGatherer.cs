@@ -22,13 +22,16 @@ namespace Civilization.Clan
         private HexGridManager _grid;
         private BuildManager _buildManager;
         private PlayerInventory _inventory;
+        private GameState _state;
         private Vector3 _housePosition;
         private ResourceNode _targetNode;
         private Phase _phase = Phase.Waiting;
         private float _timer;
         private Vector3 _knownGate;
         private int _knownOwnedCount;
-        private int _carriedWood;
+        private int _carriedAmount;
+        private string _carriedItemId = ItemIds.Wood;
+        private string _selectedItemId = ItemIds.Wood;
 
         private enum Phase { Waiting, ToNode, Gathering, ToHome }
 
@@ -36,12 +39,15 @@ namespace Civilization.Clan
             Vector3 housePosition,
             LandPurchaseManager landPurchaseManager,
             BuildManager buildManager,
-            PlayerInventory inventory)
+            PlayerInventory inventory,
+            GameState state)
         {
             _housePosition = housePosition;
             _land = landPurchaseManager;
             _buildManager = buildManager;
             _inventory = inventory;
+            _state = state;
+            _selectedItemId = GetSelectedItemId();
             _grid = FindAnyObjectByType<HexGridManager>();
             _timer = 0f; // Plan on the first Update, after walls have been rebuilt.
         }
@@ -56,6 +62,18 @@ namespace Civilization.Clan
             if (_inventory == null || _grid == null || _land == null)
             {
                 return;
+            }
+
+            string selectedItemId = GetSelectedItemId();
+            if (selectedItemId != _selectedItemId)
+            {
+                _selectedItemId = selectedItemId;
+                if (_carriedAmount <= 0 &&
+                    (_phase == Phase.Waiting || _phase == Phase.ToNode || _phase == Phase.Gathering))
+                {
+                    StartTrip();
+                    return;
+                }
             }
 
             if (TerritoryChanged() && (_phase == Phase.ToNode || _phase == Phase.ToHome))
@@ -85,10 +103,14 @@ namespace Civilization.Clan
                 _timer -= Time.deltaTime;
                 if (_timer <= 0f)
                 {
+                    string gatheredItemId = _targetNode != null
+                        ? _targetNode.ItemId
+                        : _selectedItemId;
                     int gathered = _targetNode != null ? _targetNode.Gather(woodPerGather) : 0;
                     if (gathered > 0)
                     {
-                        _carriedWood += gathered;
+                        _carriedItemId = gatheredItemId;
+                        _carriedAmount += gathered;
                         _phase = Phase.ToHome;
                         Replan();
                     }
@@ -131,12 +153,13 @@ namespace Civilization.Clan
             }
             else
             {
-                if (_carriedWood > 0 && _inventory.TryAdd(ItemIds.Wood, _carriedWood))
+                if (_carriedAmount > 0 &&
+                    _inventory.TryAdd(_carriedItemId, _carriedAmount))
                 {
-                    _carriedWood = 0;
+                    _carriedAmount = 0;
                 }
 
-                if (_carriedWood > 0)
+                if (_carriedAmount > 0)
                 {
                     _timer = 2f;
                     return;
@@ -146,20 +169,28 @@ namespace Civilization.Clan
             }
         }
 
+        private string GetSelectedItemId()
+        {
+            return _state != null
+                ? _state.GetHouseGatherItemId(_housePosition)
+                : NpcHouseGatherResources.DefaultItemId;
+        }
+
         private void StartTrip()
         {
-            if (_carriedWood > 0)
+            if (_carriedAmount > 0)
             {
                 Replan();
                 return;
             }
 
+            _selectedItemId = GetSelectedItemId();
             Vector3 origin = transform.position;
             _targetNode = null;
             var nodes = new List<ResourceNode>();
             foreach (ResourceNode node in FindObjectsByType<ResourceNode>(FindObjectsInactive.Exclude))
             {
-                if (node.ItemId == ItemIds.Wood && node.IsAvailable)
+                if (node.ItemId == _selectedItemId && node.IsAvailable)
                 {
                     nodes.Add(node);
                 }
@@ -183,7 +214,7 @@ namespace Civilization.Clan
 
         private void Replan()
         {
-            if (_carriedWood > 0)
+            if (_carriedAmount > 0)
             {
                 _phase = Phase.ToHome;
                 if (!TryPlan(HomePosition))

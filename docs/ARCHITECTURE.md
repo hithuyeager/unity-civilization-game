@@ -51,7 +51,7 @@
 - Gold is rare in Mountain: using the fixed seed, only about one-third of populated Mountain hexes contain at most one Gold node, spread across the region; the other Mountain nodes are Coal.
 - Use a fixed seed and deterministic coordinates for node placement so positions are identical every launch. Keep nodes clear of hex edges so none sit inside walls, and keep a few Wood and Berry nodes in the inner hexes around the centre within their correct regions.
 - Depleted resource nodes disappear visually and stop colliding, but their GameObjects stay active so refill timers continue. Depletion disables only renderers and colliders; refill restores the full starting amount and re-enables them after the Inspector-editable refill delay (default `300` seconds, or 5 minutes).
-- Empty nodes cannot be gathered or targeted and show no interaction prompt. If an NPC gatherer's target empties before she arrives, she immediately selects another available Wood node.
+- Empty nodes cannot be gathered or targeted and show no interaction prompt. If an NPC gatherer's target empties before she arrives, she immediately selects another available node of her house's chosen resource.
 
 ## Wild horses and stables
 
@@ -85,7 +85,7 @@
 
 - Persist the authoritative `GameState` as versioned JSON in `Application.persistentDataPath`; keep its inventory and owned-hex collections in serializable lists for `JsonUtility`.
 - Write to a temporary file in the save directory and replace the save atomically. Preserve corrupt or unsupported saves as adjacent backups before starting a new game.
-- Restore inventory, owned hexes, Home and player positions, Health/Energy, captured boss IDs, pending boss respawn delays, male NPC stable IDs, and gate assignments without charging resources or creating duplicate world objects. Older saves without Health/Energy load with both at their maximum; older saves without gate assignment fields load with no assignments.
+- Restore inventory, owned hexes, Home and player positions, Health/Energy, captured boss IDs, pending boss respawn delays, male NPC stable IDs, per-house gatherer resources, and gate assignments without charging resources or creating duplicate world objects. Older saves without Health/Energy load with both at their maximum; older saves without gate assignment fields load with no assignments.
 - Older saves containing the retired `DragonDefeated` boolean load normally, ignore that field, and make an uncaptured Dragon available again because `CapturedBossIds` is empty.
 - Save after Home placement, land purchases, boss capture, boss defeat, Home teleport completion, and Home restore; also save periodically during play and when the application quits.
 - Keep save deletion as an Editor-only utility; do not add save controls to player-facing UI until requested.
@@ -109,14 +109,17 @@
 - Level `2` requires `2` owned hexes and `20` Wood. Level `3` requires `4` owned hexes and `40` Wood. These requirements are Inspector-editable on `BuildManager`.
 - Press `U` to attempt a clan upgrade. All Wood costs use `PlayerInventory.Spend` and are skipped when `freeBuildForTesting` is enabled.
 - The NPC house limit is equal to the current clan level. Press `N` to place an NPC house on owned land. Houses cost `15` Wood and use the all-or-nothing `Spend` transaction; the cost is skipped with `freeBuildForTesting`.
-- Each house creates exactly one female gatherer and one male NPC. The male is idle. The female gathers Wood from the nearest available node, waits briefly, and repeats.
-- When every Wood node is depleted, gatherers wait and retry until a node refills, then resume gathering from the nearest available Wood node.
-- Gatherers route through the territory gate and between the gate and Home rather than crossing perimeter walls. When gathering outside owned land, they travel from the gate to the node and return from the node through the gate.
+- Each house creates exactly one female gatherer and one male NPC. The male is idle. Each house chooses what its female gatherer collects: Wood, Water, Coal, Gold, Berries, or Healing Herb (default Wood).
+- Within `3.5` units of an NPC house, the HUD shows `Gatherer: <resource> (K to change)`. Pressing `K` cycles the nearest house in range through Wood, Water, Coal, Gold, Berries, Healing Herb and saves immediately.
+- The gatherer only targets available nodes of her house's selected resource and adds that item to inventory. If the choice changes while she is carrying an item, she delivers it first under its original item ID, then switches. If she is walking to or gathering from an old node with empty hands, she retargets immediately.
+- When no available, reachable node of the selected resource exists, the gatherer waits and retries until one becomes available or refills, then resumes from the nearest available matching node.
+- Gatherers route through the territory gate and between the gate and Home rather than crossing perimeter walls. When gathering outside owned land, they travel from the gate to the node and return from the node through the gate. Selection changes do not alter this routing.
 
 ## NPC save data
 
-- The versioned JSON save stores `ClanLevel` and the serialized world positions of placed NPC houses.
+- The versioned JSON save stores `ClanLevel`, the serialized world positions of placed NPC houses, and each house's selected gatherer resource keyed by house position.
 - Each male NPC has a persistent string `StableId` distinct from its runtime `NpcId`. The save records male identities by stable ID and unique house position. Loading reuses those IDs for the corresponding restored male NPCs instead of generating replacements.
+- Older saves without gatherer preferences, or saves containing unknown item IDs, load those houses as Wood. The save schema version is unchanged; changing a gatherer's resource saves immediately.
 - Older saves without male identity records generate one stable ID per restored male while loading and save those IDs immediately, even if no gate assignment has been made.
 - Loading rebuilds only the saved houses and spawns each house's two NPCs once. Existing house/NPC visuals are cleared before restoration to prevent duplicates; duplicate or orphaned save identities are normalized.
 - The save also stores `GateGuardNpcIds` (up to two unique male stable IDs) and `GateBossId` (one captured boss definition ID, or empty). Stale IDs are ignored and removed during restoration. Older saves without these fields load with no gate assignments.

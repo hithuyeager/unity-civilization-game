@@ -14,6 +14,7 @@ namespace Civilization.UI
     /// </summary>
     public sealed class PlayerVitalsHud : MonoBehaviour
     {
+        private const float NpcHousePromptRange = 3.5f;
         private static readonly Color HealthColor = new(0.78f, 0.18f, 0.16f);
         private static readonly Color EnergyColor = new(0.18f, 0.52f, 0.82f);
         private static readonly Color BarBackground = new(0.12f, 0.12f, 0.12f, 0.9f);
@@ -26,6 +27,7 @@ namespace Civilization.UI
         private PlayerGatherer _playerGatherer;
         private LandPurchaseManager _landPurchaseManager;
         private GateAssignmentManager _gateAssignmentManager;
+        private GameSaveManager _saveManager;
         private GUIStyle _readoutStyle;
         private float _health;
         private float _maxHealth;
@@ -61,6 +63,11 @@ namespace Civilization.UI
             _playerGatherer = playerMover.GetComponent<PlayerGatherer>();
             _landPurchaseManager = FindAnyObjectByType<LandPurchaseManager>();
             _gateAssignmentManager = playerMover.GetComponent<GateAssignmentManager>();
+            _saveManager = playerMover.GetComponent<GameSaveManager>();
+            if (_saveManager == null)
+            {
+                _saveManager = FindAnyObjectByType<GameSaveManager>();
+            }
             if (buildManager == null)
             {
                 buildManager = playerMover.GetComponent<Civilization.Building.BuildManager>();
@@ -109,6 +116,13 @@ namespace Civilization.UI
             if (keyboard.iKey.wasPressedThisFrame)
             {
                 _inventoryVisible = !_inventoryVisible;
+            }
+
+            if (keyboard.kKey.wasPressedThisFrame &&
+                TryGetNearestNpcHouse(out Vector3 nearbyHousePosition))
+            {
+                _state.CycleHouseGatherItemId(nearbyHousePosition);
+                _saveManager?.SaveNow();
             }
 
             if (_refusedMessageRemaining > 0f)
@@ -258,6 +272,17 @@ namespace Civilization.UI
                     new Rect(20f, homeStatusY, 420f, 22f),
                     "Press F near Home to restore Health and Energy",
                     _readoutStyle);
+                homeStatusY += 24f;
+            }
+
+            if (TryGetNearestNpcHouse(out Vector3 nearbyHousePosition))
+            {
+                string resourceName = NpcHouseGatherResources.GetDisplayName(
+                    _state.GetHouseGatherItemId(nearbyHousePosition));
+                GUI.Label(
+                    new Rect(20f, homeStatusY, 420f, 22f),
+                    $"Gatherer: {resourceName} (K to change)",
+                    _readoutStyle);
             }
 #if UNITY_EDITOR
             GUI.Label(new Rect(20f, 202f, 760f, 22f), "F1: damage Health   F2: drain Energy   F3: refill both   F4: spawn test Dog", _readoutStyle);
@@ -283,6 +308,7 @@ namespace Civilization.UI
                     "T - Teleport Home\n" +
                     "F - Restore near Home\n" +
                     "P - Gate assignments (near gate)\n" +
+                    "K - Change nearby house gatherer\n" +
                     "I - Inventory",
                     _readoutStyle);
             }
@@ -697,6 +723,35 @@ namespace Civilization.UI
             GUI.color = previousColor;
 
             GUI.Label(rect, $"{label}: {value:0} / {maximum:0}", _readoutStyle);
+        }
+
+        private bool TryGetNearestNpcHouse(out Vector3 housePosition)
+        {
+            housePosition = default;
+            if (_state == null || _state.NpcHousePositions == null || playerMover == null)
+            {
+                return false;
+            }
+
+            Vector3 playerPosition = playerMover.transform.position;
+            float maxDistanceSqr = NpcHousePromptRange * NpcHousePromptRange;
+            float bestDistanceSqr = float.PositiveInfinity;
+            bool found = false;
+            for (int i = 0; i < _state.NpcHousePositions.Count; i++)
+            {
+                Vector3 candidate = _state.NpcHousePositions[i];
+                float deltaX = candidate.x - playerPosition.x;
+                float deltaZ = candidate.z - playerPosition.z;
+                float distanceSqr = deltaX * deltaX + deltaZ * deltaZ;
+                if (distanceSqr <= maxDistanceSqr && distanceSqr < bestDistanceSqr)
+                {
+                    bestDistanceSqr = distanceSqr;
+                    housePosition = candidate;
+                    found = true;
+                }
+            }
+
+            return found;
         }
 
         private void UpdateHealth(float value, float maximum)

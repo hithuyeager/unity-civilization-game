@@ -599,7 +599,12 @@ namespace Civilization.Clan
             if (isFemale)
             {
                 NpcGatherer gatherer = npcObject.AddComponent<NpcGatherer>();
-                gatherer.Initialize(housePosition, _landPurchaseManager, _buildManager, _playerInventory);
+                gatherer.Initialize(
+                    housePosition,
+                    _landPurchaseManager,
+                    _buildManager,
+                    _playerInventory,
+                    _playerMover != null ? _playerMover.State : null);
             }
 
             _npcs.Add(new NpcData

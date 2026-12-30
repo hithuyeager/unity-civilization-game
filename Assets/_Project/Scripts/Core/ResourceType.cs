@@ -41,4 +41,66 @@ namespace Civilization.Core
             };
         }
     }
+
+    /// <summary>
+    /// Defines the resources an NPC house gatherer can select and their HUD names.
+    /// </summary>
+    public static class NpcHouseGatherResources
+    {
+        public const string DefaultItemId = ItemIds.Wood;
+        private static readonly string[] CycleOrder =
+        {
+            ItemIds.Wood,
+            ItemIds.Water,
+            ItemIds.Coal,
+            ItemIds.Gold,
+            ItemIds.Berries,
+            ItemIds.HealingHerb
+        };
+
+        public static bool IsValid(string itemId)
+        {
+            for (int i = 0; i < CycleOrder.Length; i++)
+            {
+                if (string.Equals(CycleOrder[i], itemId, StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        public static string Normalize(string itemId)
+        {
+            return IsValid(itemId) ? itemId : DefaultItemId;
+        }
+
+        public static string GetNext(string itemId)
+        {
+            string normalized = Normalize(itemId);
+            for (int i = 0; i < CycleOrder.Length; i++)
+            {
+                if (CycleOrder[i] == normalized)
+                {
+                    return CycleOrder[(i + 1) % CycleOrder.Length];
+                }
+            }
+
+            return DefaultItemId;
+        }
+
+        public static string GetDisplayName(string itemId)
+        {
+            return Normalize(itemId) switch
+            {
+                ItemIds.Water => "Water",
+                ItemIds.Coal => "Coal",
+                ItemIds.Gold => "Gold",
+                ItemIds.Berries => "Berries",
+                ItemIds.HealingHerb => "Healing Herb",
+                _ => "Wood"
+            };
+        }
+    }
 }
