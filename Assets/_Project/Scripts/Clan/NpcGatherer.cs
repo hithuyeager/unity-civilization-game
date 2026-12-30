@@ -63,6 +63,13 @@ namespace Civilization.Clan
                 Replan();
             }
 
+            if ((_phase == Phase.ToNode || _phase == Phase.Gathering) &&
+                (_targetNode == null || !_targetNode.IsAvailable))
+            {
+                StartTrip();
+                return;
+            }
+
             if (_phase == Phase.Waiting)
             {
                 _timer -= Time.deltaTime;
@@ -78,16 +85,17 @@ namespace Civilization.Clan
                 _timer -= Time.deltaTime;
                 if (_timer <= 0f)
                 {
-                    if (_targetNode != null)
+                    int gathered = _targetNode != null ? _targetNode.Gather(woodPerGather) : 0;
+                    if (gathered > 0)
                     {
-                        int gathered = _targetNode.Gather(woodPerGather);
-                        if (gathered > 0)
-                        {
-                            _carriedWood += gathered;
-                        }
+                        _carriedWood += gathered;
+                        _phase = Phase.ToHome;
+                        Replan();
                     }
-                    _phase = Phase.ToHome;
-                    Replan();
+                    else
+                    {
+                        StartTrip();
+                    }
                 }
                 return;
             }
@@ -147,10 +155,11 @@ namespace Civilization.Clan
             }
 
             Vector3 origin = transform.position;
+            _targetNode = null;
             var nodes = new List<ResourceNode>();
             foreach (ResourceNode node in FindObjectsByType<ResourceNode>(FindObjectsInactive.Exclude))
             {
-                if (node.ItemId == ItemIds.Wood && node.RemainingAmount > 0)
+                if (node.ItemId == ItemIds.Wood && node.IsAvailable)
                 {
                     nodes.Add(node);
                 }
@@ -186,7 +195,9 @@ namespace Civilization.Clan
 
             if (_phase == Phase.ToNode)
             {
-                if (_targetNode == null || !TryPlan(_targetNode.transform.position))
+                if (_targetNode == null ||
+                    !_targetNode.IsAvailable ||
+                    !TryPlan(_targetNode.transform.position))
                 {
                     StartTrip();
                 }

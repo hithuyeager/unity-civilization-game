@@ -11,13 +11,22 @@ namespace Civilization.World
         [SerializeField] private string itemId;
         [SerializeField, Min(0)] private int remainingAmount = 25;
 
+        private Renderer[] _renderers = Array.Empty<Renderer>();
+        private Collider[] _colliders = Array.Empty<Collider>();
         private int _initialAmount;
         private float _refillDelaySeconds;
         private float _refillRemaining;
         private bool _isRefilling;
+        private bool _presentationCached;
 
         public string ItemId => itemId;
         public int RemainingAmount => remainingAmount;
+        public bool IsAvailable => remainingAmount > 0;
+
+        private void Awake()
+        {
+            CachePresentation();
+        }
 
         /// <summary>
         /// Configures the resource, starting amount, and refill delay for this node.
@@ -40,6 +49,7 @@ namespace Civilization.World
             _refillDelaySeconds = Mathf.Max(0f, refillDelaySeconds);
             _refillRemaining = 0f;
             _isRefilling = false;
+            SetPresentationVisible(remainingAmount > 0);
         }
 
         private void Update()
@@ -76,6 +86,7 @@ namespace Civilization.World
             if (remainingAmount <= 0)
             {
                 remainingAmount = 0;
+                SetPresentationVisible(false);
                 if (!_isRefilling)
                 {
                     _isRefilling = true;
@@ -95,6 +106,39 @@ namespace Civilization.World
             remainingAmount = _initialAmount;
             _refillRemaining = 0f;
             _isRefilling = false;
+            SetPresentationVisible(remainingAmount > 0);
+        }
+
+        private void CachePresentation()
+        {
+            if (_presentationCached)
+            {
+                return;
+            }
+
+            _renderers = GetComponentsInChildren<Renderer>(true);
+            _colliders = GetComponentsInChildren<Collider>(true);
+            _presentationCached = true;
+        }
+
+        private void SetPresentationVisible(bool visible)
+        {
+            CachePresentation();
+            for (int i = 0; i < _renderers.Length; i++)
+            {
+                if (_renderers[i] != null)
+                {
+                    _renderers[i].enabled = visible;
+                }
+            }
+
+            for (int i = 0; i < _colliders.Length; i++)
+            {
+                if (_colliders[i] != null)
+                {
+                    _colliders[i].enabled = visible;
+                }
+            }
         }
     }
 }

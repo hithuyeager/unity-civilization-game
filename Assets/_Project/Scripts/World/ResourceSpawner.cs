@@ -82,12 +82,6 @@ namespace Civilization.World
             new ResourceOption(ResourceType.HealingHerb, 20)
         };
 
-        private static readonly ResourceOption[] MountainOptions =
-        {
-            new ResourceOption(ResourceType.Coal, 50),
-            new ResourceOption(ResourceType.Gold, 50)
-        };
-
         private static readonly ResourceOption[] RiverLakeOptions =
         {
             new ResourceOption(ResourceType.Water, 1)
@@ -95,7 +89,13 @@ namespace Civilization.World
 
         [SerializeField] private HexGridManager gridManager;
         [SerializeField, Min(0.1f)] private float nodeSize = 1.5f;
-        [SerializeField, Min(1)] private int amountPerNode = 25;
+        [Header("Amount Per Node")]
+        [SerializeField, Min(1)] private int berriesAmountPerNode = 25;
+        [SerializeField, Min(1)] private int woodAmountPerNode = 30;
+        [SerializeField, Min(1)] private int waterAmountPerNode = 30;
+        [SerializeField, Min(1)] private int coalAmountPerNode = 15;
+        [SerializeField, Min(1)] private int goldAmountPerNode = 5;
+        [SerializeField, Min(1)] private int healingHerbAmountPerNode = 25;
         [Header("Scattering")]
         [SerializeField, Range(0f, 1f)] private float nodeDensity = 0.8f;
         [SerializeField, Range(1, 3)] private int minNodesPerHex = 1;
@@ -143,6 +143,8 @@ namespace Civilization.World
                 return qComparison != 0 ? qComparison : a.r.CompareTo(b.r);
             });
 
+            int densityThreshold = Mathf.Clamp(Mathf.RoundToInt(density * 10000f), 0, 10000);
+            HashSet<HexCoord> goldMountainHexes = SelectGoldMountainHexes(coords, densityThreshold);
             for (int i = 0; i < coords.Count; i++)
             {
                 HexCoord coord = coords[i];
@@ -151,8 +153,61 @@ namespace Civilization.World
                     continue;
                 }
 
-                SpawnForTile(coord, tile.Biome, minNodes, maxNodes, density, refillDelay);
+                SpawnForTile(
+                    coord,
+                    tile.Biome,
+                    minNodes,
+                    maxNodes,
+                    density,
+                    refillDelay,
+                    goldMountainHexes.Contains(coord));
             }
+        }
+
+        private HashSet<HexCoord> SelectGoldMountainHexes(
+            List<HexCoord> coords,
+            int densityThreshold)
+        {
+            var candidates = new List<KeyValuePair<HexCoord, float>>();
+            for (int i = 0; i < coords.Count; i++)
+            {
+                HexCoord coord = coords[i];
+                if (!gridManager.Tiles.TryGetValue(coord, out HexTileData tile) ||
+                    tile.Biome != BiomeType.Mountain)
+                {
+                    continue;
+                }
+
+                var densityRng = new DeterministicRandom(MakeHexSeed(worldSeed, coord));
+                if (densityRng.NextInt(0, 10000) >= densityThreshold)
+                {
+                    continue;
+                }
+
+                var goldRng = new DeterministicRandom(MakeGoldSeed(worldSeed, coord));
+                candidates.Add(new KeyValuePair<HexCoord, float>(coord, goldRng.NextFloat()));
+            }
+
+            candidates.Sort((a, b) =>
+            {
+                int scoreComparison = a.Value.CompareTo(b.Value);
+                if (scoreComparison != 0)
+                {
+                    return scoreComparison;
+                }
+
+                int qComparison = a.Key.q.CompareTo(b.Key.q);
+                return qComparison != 0 ? qComparison : a.Key.r.CompareTo(b.Key.r);
+            });
+
+            int goldHexCount = Mathf.RoundToInt(candidates.Count / 3f);
+            var goldHexes = new HashSet<HexCoord>();
+            for (int i = 0; i < goldHexCount; i++)
+            {
+                goldHexes.Add(candidates[i].Key);
+            }
+
+            return goldHexes;
         }
 
         private void SpawnForTile(
@@ -161,7 +216,8 @@ namespace Civilization.World
             int minNodes,
             int maxNodes,
             float density,
-            float refillDelay)
+            float refillDelay,
+            bool includeGold)
         {
             var rng = new DeterministicRandom(MakeHexSeed(worldSeed, coord));
             int densityThreshold = Mathf.Clamp(Mathf.RoundToInt(density * 10000f), 0, 10000);
@@ -171,21 +227,7 @@ namespace Civilization.World
             }
 
             int nodeCount = rng.NextInt(minNodes, maxNodes + 1);
-            ResourceOption[] options = GetOptions(biome);
-            int totalWeight = 0;
-            for (int i = 0; i < options.Length; i++)
-            {
-                totalWeight += options[i].Weight;
-            }
-
-            var chosenTypes = new ResourceType[nodeCount];
-            var chosen = new List<ResourceType>(nodeCount);
-            for (int i = 0; i < nodeCount; i++)
-            {
-                ResourceType type = PickResource(options, totalWeight, chosen, ref rng);
-                chosenTypes[i] = type;
-                chosen.Add(type);
-            }
+            ResourceType[] chosenTypes = ChooseResourceTypes(coord, biome, nodeCount, includeGold, ref rng);
 
             Vector3 center = gridManager.HexToWorld(coord);
             center.y = HexGridManager.RegionGroundY;
@@ -200,6 +242,48 @@ namespace Civilization.World
                 offsets.Add(offset);
                 SpawnNode(chosenTypes[i], center, offset, refillDelay);
             }
+        }
+
+        private ResourceType[] ChooseResourceTypes(
+            HexCoord coord,
+            BiomeType biome,
+            int nodeCount,
+            bool includeGold,
+            ref DeterministicRandom rng)
+        {
+            var chosenTypes = new ResourceType[nodeCount];
+            if (biome == BiomeType.Mountain)
+            {
+                for (int i = 0; i < nodeCount; i++)
+                {
+                    chosenTypes[i] = ResourceType.Coal;
+                }
+
+                if (includeGold && nodeCount > 0)
+                {
+                    var goldRng = new DeterministicRandom(MakeGoldSeed(worldSeed, coord));
+                    chosenTypes[goldRng.NextInt(0, nodeCount)] = ResourceType.Gold;
+                }
+
+                return chosenTypes;
+            }
+
+            ResourceOption[] options = GetOptions(biome);
+            int totalWeight = 0;
+            for (int i = 0; i < options.Length; i++)
+            {
+                totalWeight += options[i].Weight;
+            }
+
+            var chosen = new List<ResourceType>(nodeCount);
+            for (int i = 0; i < nodeCount; i++)
+            {
+                ResourceType type = PickResource(options, totalWeight, chosen, ref rng);
+                chosenTypes[i] = type;
+                chosen.Add(type);
+            }
+
+            return chosenTypes;
         }
 
         private static ResourceType PickResource(
@@ -299,7 +383,21 @@ namespace Civilization.World
             nodeRenderer.material.color = visual.Color;
 
             ResourceNode node = nodeObject.AddComponent<ResourceNode>();
-            node.Initialize(ItemIds.ForResource(resourceType), amountPerNode, refillDelay);
+            node.Initialize(ItemIds.ForResource(resourceType), GetAmountPerNode(resourceType), refillDelay);
+        }
+
+        private int GetAmountPerNode(ResourceType resourceType)
+        {
+            return resourceType switch
+            {
+                ResourceType.Berries => berriesAmountPerNode,
+                ResourceType.Wood => woodAmountPerNode,
+                ResourceType.Water => waterAmountPerNode,
+                ResourceType.Coal => coalAmountPerNode,
+                ResourceType.Gold => goldAmountPerNode,
+                ResourceType.HealingHerb => healingHerbAmountPerNode,
+                _ => 0
+            };
         }
 
         private static ResourceOption[] GetOptions(BiomeType biome)
@@ -307,7 +405,6 @@ namespace Civilization.World
             return biome switch
             {
                 BiomeType.Forest => ForestOptions,
-                BiomeType.Mountain => MountainOptions,
                 BiomeType.RiverLake => RiverLakeOptions,
                 _ => GrasslandOptions
             };
@@ -325,6 +422,14 @@ namespace Civilization.World
                 ResourceType.HealingHerb => new ResourceVisual(PrimitiveType.Capsule, new Color(0.25f, 0.68f, 0.26f)),
                 _ => new ResourceVisual(PrimitiveType.Cube, Color.white)
             };
+        }
+
+        private static ulong MakeGoldSeed(int seed, HexCoord coord)
+        {
+            unchecked
+            {
+                return MakeHexSeed(seed ^ 0x6A09E667, coord);
+            }
         }
 
         private static ulong MakeHexSeed(int seed, HexCoord coord)

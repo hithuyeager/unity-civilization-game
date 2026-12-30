@@ -133,7 +133,7 @@ namespace Civilization.Player
                 }
 
                 ResourceNode node = hit.GetComponent<ResourceNode>();
-                if (node == null || node.RemainingAmount <= 0)
+                if (node == null || !node.IsAvailable)
                 {
                     continue;
                 }

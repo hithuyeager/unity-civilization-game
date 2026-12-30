@@ -43,8 +43,11 @@
 - Render each region with a distinct simple ground colour using generated, non-colliding visual meshes that sit above the base ground plane and remain clear of wall footprints and resource nodes.
 - Spawn resources only inside their matching region: Grassland gets Berries; Forest gets Wood, Berries, and Healing Herb; Mountain gets Coal and Gold; River/Lake gets Water.
 - Each hex has an Inspector-editable density chance to be populated. Populated hexes spawn `1-3` scattered nodes of that region's resources, mixing resource types where the region has more than one, while some hexes remain empty.
+- Each resource type has an Inspector-editable amount per node: Berries `25`, Wood `30`, Water `30`, Coal `15`, Gold `5`, and Healing Herb `25`.
+- Gold is rare in Mountain: using the fixed seed, only about one-third of populated Mountain hexes contain at most one Gold node, spread across the region; the other Mountain nodes are Coal.
 - Use a fixed seed and deterministic coordinates for node placement so positions are identical every launch. Keep nodes clear of hex edges so none sit inside walls, and keep a few Wood and Berry nodes in the inner hexes around the centre within their correct regions.
-- Depleted resource nodes refill to their starting amount after the Inspector-editable refill delay (default `300` seconds, or 5 minutes).
+- Depleted resource nodes disappear visually and stop colliding, but their GameObjects stay active so refill timers continue. Depletion disables only renderers and colliders; refill restores the full starting amount and re-enables them after the Inspector-editable refill delay (default `300` seconds, or 5 minutes).
+- Empty nodes cannot be gathered or targeted and show no interaction prompt. If an NPC gatherer's target empties before she arrives, she immediately selects another available Wood node.
 
 ## Wild horses and stables
 

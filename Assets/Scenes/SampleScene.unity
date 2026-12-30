@@ -1164,7 +1164,12 @@ MonoBehaviour:
   m_EditorClassIdentifier: Assembly-CSharp::Civilization.World.ResourceSpawner
   gridManager: {fileID: 1486251847}
   nodeSize: 1.5
-  amountPerNode: 25
+  berriesAmountPerNode: 25
+  woodAmountPerNode: 30
+  waterAmountPerNode: 30
+  coalAmountPerNode: 15
+  goldAmountPerNode: 5
+  healingHerbAmountPerNode: 25
   nodeDensity: 0.8
   minNodesPerHex: 1
   maxNodesPerHex: 3
