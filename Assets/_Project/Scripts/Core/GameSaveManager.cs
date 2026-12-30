@@ -837,6 +837,7 @@ namespace Civilization.Core
 
         private void ApplyState(GameState loadedState)
         {
+            _playerMover.DismountHorse();
             GameState state = _playerMover.State;
             state.EnsureInitialized();
             state.OwnerId = loadedState.OwnerId;
@@ -889,6 +890,7 @@ namespace Civilization.Core
 
         private void ResetNewGameState()
         {
+            _playerMover.DismountHorse();
             GameState state = _playerMover.State;
             state.EnsureInitialized();
             state.Inventory.Clear();

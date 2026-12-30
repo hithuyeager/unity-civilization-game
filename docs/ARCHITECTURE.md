@@ -59,7 +59,12 @@
 - Horse capture with `C` requires `0 < CurrentHp / MaxHp < 0.35` (strictly below 35%, editable), a stable, and room under the horse limit. Capture has an editable `70%` success chance and consumes no item. A failed attempt kills the wild horse; an ineligible attempt does not roll or kill.
 - The horse limit is the number of male NPCs plus `1` for the player's own horse. Without a stable or when at the limit, capture is refused before rolling and the HUD explains why. This limit does not apply to other monsters, whose existing capture rule is unchanged.
 - Press `G` to place one stable per clan on owned land, requiring a Home and an editable Wood cost (default `20`, all-or-nothing via `PlayerInventory.Spend`, skipped only by `freeBuildForTesting`).
-- Captured horses are stored only in `GameState.OwnedHorses` with unique IDs and appear as passive visuals at the stable. They cannot be attacked, captured, ridden, or transformed, and are not added to `MonsterBag`.
+- Captured horses are stored only in `GameState.OwnedHorses` with unique IDs and appear as passive visuals at the stable. They cannot be attacked, captured, or transformed, and are not added to `MonsterBag`.
+- Near the Stable (within an Inspector-editable horizontal range of the barn or corral, default `3.5`) with at least one owned horse, the HUD shows `V to ride`. Press `V` to mount the first owned horse; press `V` again to dismount anywhere and return the horse to the Stable.
+- While mounted, movement speed is `12` and jump height is `2.8`, both Inspector-editable. Mounted movement ignores Energy speed scaling, costs no Energy to jump, and disables sprinting and its Energy drain.
+- While mounted, attack (`J`), dodge (`Q`), and capture (`C`) are disabled.
+- Death, Home teleport completion, and loading or resetting the game dismount the player. Mounted state is runtime-only and not saved, so loading starts on foot. Mounting never changes horse ownership data, walls, or the CharacterController size.
+- While mounted, a simple non-colliding horse cube is shown under the player and the ridden horse's stable visual is hidden. Rebuilding stable horse visuals while mounted keeps the ridden horse hidden.
 - Each lost wild horse (killed or failed capture) respawns in Forest after the editable delay (default `60` seconds). Successful captures do not respawn.
 
 ## Bosses
@@ -91,7 +96,7 @@
 - Keep save deletion as an Editor-only utility; do not add save controls to player-facing UI until requested.
 - Older saves containing retired Dog raid fields remain valid; loaders ignore those fields.
 - Saves store `HasStable`, `StablePosition`, and the serializable `OwnedHorses` records (`MonsterData` public fields with unique IDs). Older saves without these fields load with no stable and no horses.
-- Saved owned horses are validated for valid species, IDs, HP, and unique IDs, but are never capped to the current horse limit; over-limit horses load and remain displayed. Stable visuals and stable-owned horse visuals are rebuilt from `GameState` without charging resources.
+- Saved owned horses are validated for valid species, IDs, HP, and unique IDs, but are never capped to the current horse limit; over-limit horses load and remain displayed. Stable visuals and stable-owned horse visuals are rebuilt from `GameState` without charging resources. Mounted state is not saved, so loading always restores the player on foot.
 
 ## Territory and construction
 

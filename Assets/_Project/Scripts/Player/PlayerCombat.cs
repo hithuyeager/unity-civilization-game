@@ -66,7 +66,7 @@ namespace Civilization.Player
             }
 
             Keyboard keyboard = Keyboard.current;
-            if (keyboard == null || _state.Health <= 0f)
+            if (keyboard == null || _state.Health <= 0f || (_mover != null && _mover.IsMounted))
             {
                 return;
             }

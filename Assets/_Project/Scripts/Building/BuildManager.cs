@@ -28,12 +28,16 @@ namespace Civilization.Building
         [SerializeField, Min(0)] private int level2WoodCost = 20;
         [SerializeField, Min(1)] private int level3OwnedHexes = 4;
         [SerializeField, Min(0)] private int level3WoodCost = 40;
+        [SerializeField, Min(0f)] private float stableInteractionRange = 3.5f;
 
         private readonly List<BuildingData> _buildings = new();
         private readonly List<HomeBuilding> _homes = new();
         private GameSaveManager _saveManager;
         private GameObject _stableObject;
+        private Transform _stableBarn;
+        private Transform _stableCorral;
         private GameObject _stableHorsesRoot;
+        private GameObject _mountedHorseVisual;
 
         /// <summary>
         /// Gets the data for all buildings placed by this manager.
@@ -399,9 +403,30 @@ namespace Civilization.Building
                 return;
             }
 
-            _stableObject = CreateStableObject(gameState.StablePosition, Quaternion.identity);
+            SetStableObject(CreateStableObject(gameState.StablePosition, Quaternion.identity));
             AddBuildingData(BuildingType.Stable, _stableObject.transform);
             RefreshStableHorseVisuals(gameState);
+        }
+
+        /// <summary>
+        /// Gets whether the supplied position is within the configured horizontal range of the barn or corral.
+        /// </summary>
+        public bool IsNearStable(Vector3 worldPosition)
+        {
+            if (_stableObject == null || !IsFinite(worldPosition))
+            {
+                return false;
+            }
+
+            float maxDistanceSqr = stableInteractionRange * stableInteractionRange;
+            if (_stableBarn != null &&
+                HorizontalDistanceSqrToFootprint(worldPosition, _stableBarn) <= maxDistanceSqr)
+            {
+                return true;
+            }
+
+            return _stableCorral != null &&
+                   HorizontalDistanceSqrToFootprint(worldPosition, _stableCorral) <= maxDistanceSqr;
         }
 
         /// <summary>
@@ -414,6 +439,7 @@ namespace Civilization.Building
                 throw new System.ArgumentNullException(nameof(gameState));
             }
 
+            _stableCorral = null;
             if (_stableHorsesRoot != null)
             {
                 _stableHorsesRoot.SetActive(false);
@@ -438,14 +464,18 @@ namespace Civilization.Building
 
             int rows = Mathf.CeilToInt(horseCount / 3f);
             float corralLength = 2.4f + (rows - 1) * 1.8f;
-            CreateVisualCube(
+            GameObject corralVisual = CreateVisualCube(
                 _stableHorsesRoot.transform,
                 "Stable Corral",
                 new Vector3(0f, -1.2f, 2.1f + corralLength * 0.5f),
                 new Vector3(8f, 0.1f, corralLength),
                 new Color(0.68f, 0.52f, 0.3f),
                 false);
+            _stableCorral = corralVisual.transform;
 
+            string mountedHorseId = playerMover != null && playerMover.IsMounted
+                ? playerMover.MountedHorseId
+                : "";
             for (int i = 0; i < horseCount; i++)
             {
                 int column = i % 3;
@@ -462,7 +492,39 @@ namespace Civilization.Building
                     new Color(0.48f, 0.27f, 0.12f),
                     false);
                 horseVisual.transform.localRotation = Quaternion.Euler(0f, 90f, 0f);
+                if (!string.IsNullOrEmpty(mountedHorseId) &&
+                    horse != null &&
+                    string.Equals(horse.Id, mountedHorseId, System.StringComparison.Ordinal))
+                {
+                    horseVisual.SetActive(false);
+                }
             }
+        }
+
+        /// <summary>
+        /// Refreshes the rider cube and stable horse visuals for the current mounted state.
+        /// </summary>
+        public void RefreshHorseRidingVisuals(GameState gameState)
+        {
+            if (_mountedHorseVisual != null)
+            {
+                _mountedHorseVisual.SetActive(false);
+                Destroy(_mountedHorseVisual);
+                _mountedHorseVisual = null;
+            }
+
+            if (playerMover != null && playerMover.IsMounted && playerTransform != null)
+            {
+                _mountedHorseVisual = CreateVisualCube(
+                    playerTransform,
+                    "Mounted Horse",
+                    new Vector3(0f, -0.65f, 0f),
+                    new Vector3(0.9f, 0.7f, 1.6f),
+                    new Color(0.48f, 0.27f, 0.12f),
+                    false);
+            }
+
+            RefreshStableHorseVisuals(gameState);
         }
 
         private void ClearStable()
@@ -474,8 +536,16 @@ namespace Civilization.Building
             }
 
             _stableObject = null;
+            _stableBarn = null;
+            _stableCorral = null;
             _stableHorsesRoot = null;
             _buildings.RemoveAll(building => building.Type == BuildingType.Stable);
+        }
+
+        private void SetStableObject(GameObject stableObject)
+        {
+            _stableObject = stableObject;
+            _stableBarn = stableObject != null ? stableObject.transform.Find("Stable Barn") : null;
         }
 
         private void PlaceStable()
@@ -518,7 +588,7 @@ namespace Civilization.Building
 
             Vector3 position = groundPosition + Vector3.up * 1.25f;
             Quaternion rotation = Quaternion.LookRotation(forward, Vector3.up);
-            _stableObject = CreateStableObject(position, rotation);
+            SetStableObject(CreateStableObject(position, rotation));
             state.HasStable = true;
             state.StablePosition = position;
             AddBuildingData(BuildingType.Stable, _stableObject.transform);
@@ -769,6 +839,31 @@ namespace Civilization.Building
                 Rotation = buildingTransform.rotation,
                 OwnerId = playerMover.State.OwnerId
             });
+        }
+
+        private static float HorizontalDistanceSqrToFootprint(Vector3 worldPosition, Transform footprint)
+        {
+            Vector3 delta = worldPosition - footprint.position;
+            Vector3 right = footprint.right;
+            Vector3 forward = footprint.forward;
+            right.y = 0f;
+            forward.y = 0f;
+            if (right.sqrMagnitude > 0.0001f)
+            {
+                right.Normalize();
+            }
+
+            if (forward.sqrMagnitude > 0.0001f)
+            {
+                forward.Normalize();
+            }
+
+            float localX = Vector3.Dot(delta, right);
+            float localZ = Vector3.Dot(delta, forward);
+            Vector3 scale = footprint.lossyScale;
+            float dx = Mathf.Max(0f, Mathf.Abs(localX) - Mathf.Abs(scale.x) * 0.5f);
+            float dz = Mathf.Max(0f, Mathf.Abs(localZ) - Mathf.Abs(scale.z) * 0.5f);
+            return dx * dx + dz * dz;
         }
 
         private static bool IsFinite(Vector3 value)

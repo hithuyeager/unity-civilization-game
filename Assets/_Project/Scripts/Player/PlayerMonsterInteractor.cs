@@ -55,7 +55,7 @@ namespace Civilization.Player
         private void Update()
         {
             Keyboard keyboard = Keyboard.current;
-            if (keyboard == null)
+            if (keyboard == null || (_mover != null && _mover.IsMounted))
             {
                 return;
             }

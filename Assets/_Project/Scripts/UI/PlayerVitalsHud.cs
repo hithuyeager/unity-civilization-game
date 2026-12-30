@@ -275,6 +275,23 @@ namespace Civilization.UI
                 homeStatusY += 24f;
             }
 
+            if (playerMover.IsMounted)
+            {
+                GUI.Label(
+                    new Rect(20f, homeStatusY, 420f, 22f),
+                    "V to dismount",
+                    _readoutStyle);
+                homeStatusY += 24f;
+            }
+            else if (playerMover.CanMountHorse)
+            {
+                GUI.Label(
+                    new Rect(20f, homeStatusY, 420f, 22f),
+                    "V to ride",
+                    _readoutStyle);
+                homeStatusY += 24f;
+            }
+
             if (TryGetNearestNpcHouse(out Vector3 nearbyHousePosition))
             {
                 string resourceName = NpcHouseGatherResources.GetDisplayName(
@@ -290,14 +307,15 @@ namespace Civilization.UI
 
             if (_helpVisible)
             {
-                Rect helpRect = new Rect(Screen.width - 330f, 20f, 310f, 348f);
+                Rect helpRect = new Rect(Screen.width - 330f, 20f, 310f, 368f);
                 GUI.Box(helpRect, "Controls (H to close)");
-                GUI.Label(new Rect(helpRect.x + 12f, helpRect.y + 32f, 286f, 294f),
+                GUI.Label(new Rect(helpRect.x + 12f, helpRect.y + 32f, 286f, 314f),
                     "B - Place Home\n" +
                     "L - Buy hex at player position\n" +
                     "U - Upgrade clan\n" +
                     "N - Place NPC house\n" +
                     "G - Place Stable (owned land)\n" +
+                    "V - Ride/dismount horse (near Stable)\n" +
                     "E - Gather a nearby node\n" +
                     "1 - Use Berries\n" +
                     "2 - Use Healing Herb\n" +

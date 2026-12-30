@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using Civilization.Building;
 using Civilization.Core;
+using Civilization.Monsters;
 using UnityEngine;
 using UnityEngine.InputSystem;
 
@@ -17,10 +18,12 @@ namespace Civilization.Player
         private const float HomeInteractionRange = 3.5f;
 
         [SerializeField] private float moveSpeed = 7f;
+        [SerializeField] private float mountedMoveSpeed = 12f;
         [SerializeField] private float sprintMultiplier = 1.45f;
         [SerializeField] private float turnSpeed = 12f;
         [SerializeField] private float gravity = -20f;
         [SerializeField] private float jumpHeight = 1.6f;
+        [SerializeField] private float mountedJumpHeight = 2.8f;
         [SerializeField, Min(0f)] private float sprintEnergyDrainPerSecond = 10f;
         [SerializeField, Min(0f)] private float jumpEnergyCost = 10f;
         [SerializeField] private Transform cameraPivot;
@@ -42,8 +45,31 @@ namespace Civilization.Player
         private Vector3 _dodgeDirection;
         private float _dodgeSpeed;
         private float _dodgeRemaining;
+        private bool _isMounted;
+        private string _mountedHorseId = "";
 
         public GameState State => state;
+
+        /// <summary>
+        /// Gets whether the player is currently riding an owned horse.
+        /// </summary>
+        public bool IsMounted => _isMounted;
+
+        /// <summary>
+        /// Gets the stable ID of the horse currently being ridden.
+        /// </summary>
+        public string MountedHorseId => _mountedHorseId;
+
+        /// <summary>
+        /// Gets whether the player can currently mount an owned horse at the Stable.
+        /// </summary>
+        public bool CanMountHorse =>
+            !_isMounted &&
+            state != null &&
+            state.HasStable &&
+            _buildManager != null &&
+            _buildManager.IsNearStable(transform.position) &&
+            TryGetFirstOwnedHorseId(out _);
 
         /// <summary>
         /// Raised after the player is moved by death respawn or Home teleport.
@@ -116,6 +142,18 @@ namespace Civilization.Player
                 RestoreAtHome();
             }
 
+            if (kb.vKey.wasPressedThisFrame)
+            {
+                if (_isMounted)
+                {
+                    DismountHorse();
+                }
+                else
+                {
+                    TryMountHorse();
+                }
+            }
+
             float horizontal = 0f;
             float vertical = 0f;
             if (kb.aKey.isPressed || kb.leftArrowKey.isPressed) horizontal -= 1f;
@@ -164,8 +202,12 @@ namespace Civilization.Player
 
                 if (!isDodging && kb.spaceKey.wasPressedThisFrame)
                 {
-                    _verticalVelocity = Mathf.Sqrt(jumpHeight * -2f * gravity);
-                    state.SetEnergy(state.Energy - jumpEnergyCost);
+                    float activeJumpHeight = _isMounted ? mountedJumpHeight : jumpHeight;
+                    _verticalVelocity = Mathf.Sqrt(activeJumpHeight * -2f * gravity);
+                    if (!_isMounted)
+                    {
+                        state.SetEnergy(state.Energy - jumpEnergyCost);
+                    }
                     jumpedThisFrame = true;
                 }
             }
@@ -180,6 +222,10 @@ namespace Civilization.Player
             {
                 speed = _dodgeSpeed;
                 _dodgeRemaining = Mathf.Max(0f, _dodgeRemaining - Time.deltaTime);
+            }
+            else if (_isMounted)
+            {
+                speed = mountedMoveSpeed;
             }
             else
             {
@@ -281,6 +327,55 @@ namespace Civilization.Player
             _dodgeSpeed = speed;
             _dodgeRemaining = duration;
             transform.rotation = Quaternion.LookRotation(_dodgeDirection);
+        }
+
+        /// <summary>
+        /// Dismounts the ridden horse anywhere and restores it to the Stable.
+        /// </summary>
+        public void DismountHorse()
+        {
+            if (!_isMounted)
+            {
+                return;
+            }
+
+            _isMounted = false;
+            _mountedHorseId = "";
+            _buildManager?.RefreshHorseRidingVisuals(state);
+        }
+
+        private void TryMountHorse()
+        {
+            if (!CanMountHorse || !TryGetFirstOwnedHorseId(out string horseId))
+            {
+                return;
+            }
+
+            _isMounted = true;
+            _mountedHorseId = horseId;
+            _dodgeRemaining = 0f;
+            _buildManager?.RefreshHorseRidingVisuals(state);
+        }
+
+        private bool TryGetFirstOwnedHorseId(out string horseId)
+        {
+            horseId = "";
+            if (state == null || state.OwnedHorses == null)
+            {
+                return false;
+            }
+
+            for (int i = 0; i < state.OwnedHorses.Count; i++)
+            {
+                MonsterData horse = state.OwnedHorses[i];
+                if (horse != null && !string.IsNullOrWhiteSpace(horse.Id))
+                {
+                    horseId = horse.Id;
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         private void CancelHomeTeleportIfMoved(Vector3 movementDisplacement, bool jumpedThisFrame)
@@ -392,6 +487,8 @@ namespace Civilization.Player
 
         private void TeleportToPosition(Vector3 position)
         {
+            DismountHorse();
+
             bool controllerWasEnabled = _controller != null && _controller.enabled;
             try
             {
