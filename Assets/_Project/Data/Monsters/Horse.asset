@@ -1,0 +1,34 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 6a4fb12ba0c1441cb42d518299fec45b, type: 3}
+  m_Name: Horse
+  m_EditorClassIdentifier: Project.Gameplay::Civilization.Monsters.MonsterDefinition
+  species: 0
+  displayName: Horse
+  maxHp: 100
+  roamingRadius: 3
+  wildSpawnWeight: 0
+  populationCount: 3
+  respawnDelaySeconds: 60
+  primitiveType: 3
+  visualScale: {x: 1.5, y: 1.2, z: 2}
+  heightOffset: 0.6
+  color: {r: 0.45, g: 0.24, b: 0.1, a: 1}
+  attackDamage: 10
+  windUpSeconds: 0.8
+  attackRange: 2.5
+  chaseRange: 12
+  giveUpRange: 18
+  chaseSpeedMultiplier: 1.8
+  attackCooldownSeconds: 0.6
+  defenderAttackDamage: 5
+  defenderAttackIntervalSeconds: 1.5

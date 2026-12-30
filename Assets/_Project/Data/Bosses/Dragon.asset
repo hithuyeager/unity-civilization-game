@@ -11,7 +11,7 @@ MonoBehaviour:
   m_EditorHideFlags: 0
   m_Script: {fileID: 11500000, guid: 72a25ddcc536407cbee7e12ec07a508d, type: 3}
   m_Name: Dragon
-  m_EditorClassIdentifier: Assembly-CSharp::Civilization.Monsters.BossDefinition
+  m_EditorClassIdentifier: Project.Gameplay::Civilization.Monsters.BossDefinition
   id: dragon
   displayName: Dragon
   maxHp: 200

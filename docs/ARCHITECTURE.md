@@ -3,6 +3,7 @@
 ## Simulation and presentation
 
 - Store static definitions and configuration in `ScriptableObject` assets under `Assets/_Project/Data`.
+- Building, monster, NPC, and raid definitions (`BuildingDefinition`, `MonsterDefinition`, `NpcDefinition`, `RaidDefinition`) live under `Assets/_Project/Data/Buildings`, `Monsters`, `NPCs`, and `Raids`. Managers resolve matching definitions first and fall back to their legacy serialized defaults when an array or entry is unassigned. Runtime state classes (`BuildingData`, `MonsterData`, `NpcData`) remain plain serializable types.
 - Define inventory items with `ItemDefinition` assets and stable IDs; store item-ID stacks in `GameState`.
 - Mark Berries and Healing Herb as `Consumable` items with configured restore effects and values.
 - Keep simulation state and rules in plain C# types, independent of scene objects and Unity lifecycle.

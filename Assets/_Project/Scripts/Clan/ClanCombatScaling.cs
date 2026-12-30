@@ -20,13 +20,13 @@ namespace Civilization.Clan
 
         public static float ScaleDamage(float baseDamage, int clanLevel)
         {
-            return Mathf.Max(0f, baseDamage) * DamageMultiplier(clanLevel);
+            return SanitizeNonNegative(baseDamage) * DamageMultiplier(clanLevel);
         }
 
         public static float DefenderHealthMultiplier(int clanLevel, float bonusPerLevelAboveMin = DefenderHealthBonusPerLevel)
         {
             int clampedLevel = Mathf.Clamp(clanLevel, MinClanLevel, MaxClanLevel);
-            return 1f + (clampedLevel - MinClanLevel) * Mathf.Max(0f, bonusPerLevelAboveMin);
+            return 1f + (clampedLevel - MinClanLevel) * SanitizeNonNegative(bonusPerLevelAboveMin);
         }
 
         public static float ScaleDefenderHealth(
@@ -34,7 +34,22 @@ namespace Civilization.Clan
             int clanLevel,
             float bonusPerLevelAboveMin = DefenderHealthBonusPerLevel)
         {
-            return Mathf.Max(0.01f, baseHealth) * DefenderHealthMultiplier(clanLevel, bonusPerLevelAboveMin);
+            return SanitizeMinimum(baseHealth, 0.01f) * DefenderHealthMultiplier(clanLevel, bonusPerLevelAboveMin);
+        }
+
+        private static bool IsFinite(float value)
+        {
+            return !float.IsNaN(value) && !float.IsInfinity(value);
+        }
+
+        private static float SanitizeNonNegative(float value)
+        {
+            return IsFinite(value) ? Mathf.Max(0f, value) : 0f;
+        }
+
+        private static float SanitizeMinimum(float value, float minimum)
+        {
+            return IsFinite(value) ? Mathf.Max(minimum, value) : minimum;
         }
     }
 }

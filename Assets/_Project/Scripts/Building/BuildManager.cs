@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using Civilization.Clan;
 using Civilization.Core;
+using Civilization.Economy;
 using Civilization.Monsters;
 using Civilization.Player;
 using Civilization.World;
@@ -14,7 +15,6 @@ namespace Civilization.Building
     /// </summary>
     public sealed class BuildManager : MonoBehaviour
     {
-        private const int HomeWoodCost = 10;
         [SerializeField] private Transform playerTransform;
         [SerializeField] private ThirdPersonLandMover playerMover;
         [SerializeField] private PlayerGatherer playerGatherer;
@@ -29,6 +29,8 @@ namespace Civilization.Building
         [SerializeField, Min(1)] private int level3OwnedHexes = 4;
         [SerializeField, Min(0)] private int level3WoodCost = 40;
         [SerializeField, Min(0f)] private float stableInteractionRange = 3.5f;
+        [Header("Building definitions")]
+        [SerializeField] private BuildingDefinition[] buildingDefinitions = System.Array.Empty<BuildingDefinition>();
 
         private readonly List<BuildingData> _buildings = new();
         private readonly List<HomeBuilding> _homes = new();
@@ -38,6 +40,131 @@ namespace Civilization.Building
         private Transform _stableCorral;
         private GameObject _stableHorsesRoot;
         private GameObject _mountedHorseVisual;
+
+        private readonly struct ResolvedBuilding
+        {
+            public ResolvedBuilding(
+                PrimitiveType primitiveType,
+                Vector3 visualSize,
+                Color visualColor,
+                float verticalOffset,
+                int woodCost,
+                float interactionRange)
+            {
+                PrimitiveType = primitiveType;
+                VisualSize = visualSize;
+                VisualColor = visualColor;
+                VerticalOffset = verticalOffset;
+                WoodCost = woodCost;
+                InteractionRange = interactionRange;
+            }
+
+            public PrimitiveType PrimitiveType { get; }
+            public Vector3 VisualSize { get; }
+            public Color VisualColor { get; }
+            public float VerticalOffset { get; }
+            public int WoodCost { get; }
+            public float InteractionRange { get; }
+        }
+
+        private BuildPricing Pricing => new BuildPricing(
+            ResolveBuilding(BuildingType.NpcHouse).WoodCost,
+            ResolveBuilding(BuildingType.Stable).WoodCost,
+            level2OwnedHexes,
+            level2WoodCost,
+            level3OwnedHexes,
+            level3WoodCost);
+
+        /// <summary>
+        /// Resolves a configured building definition by type, or null when none is assigned.
+        /// </summary>
+        public BuildingDefinition GetBuildingDefinition(BuildingType type)
+        {
+            if (buildingDefinitions == null)
+            {
+                return null;
+            }
+
+            for (int i = 0; i < buildingDefinitions.Length; i++)
+            {
+                BuildingDefinition candidate = buildingDefinitions[i];
+                if (candidate != null && candidate.Type == type)
+                {
+                    return candidate;
+                }
+            }
+
+            return null;
+        }
+
+        private ResolvedBuilding ResolveBuilding(BuildingType type)
+        {
+            PrimitiveType fallbackPrimitive = PrimitiveType.Cube;
+            Vector3 fallbackSize;
+            Color fallbackColor;
+            float fallbackVerticalOffset;
+            int fallbackWoodCost;
+            float fallbackInteractionRange;
+
+            switch (type)
+            {
+                case BuildingType.Home:
+                    fallbackSize = new Vector3(4f, 3f, 4f);
+                    fallbackColor = new Color(0.78f, 0.42f, 0.2f);
+                    fallbackVerticalOffset = 1.5f;
+                    fallbackWoodCost = BuildPricing.HomeWoodCost;
+                    fallbackInteractionRange = 0f;
+                    break;
+                case BuildingType.Wall:
+                    fallbackSize = new Vector3(0.5f, 2f, 1f);
+                    fallbackColor = new Color(0.48f, 0.49f, 0.5f);
+                    fallbackVerticalOffset = 0f;
+                    fallbackWoodCost = 0;
+                    fallbackInteractionRange = 0f;
+                    break;
+                case BuildingType.NpcHouse:
+                    fallbackSize = new Vector3(3f, 2.5f, 3f);
+                    fallbackColor = new Color(0.35f, 0.62f, 0.55f);
+                    fallbackVerticalOffset = 1.25f;
+                    fallbackWoodCost = npcHouseWoodCost;
+                    fallbackInteractionRange = 0f;
+                    break;
+                case BuildingType.Stable:
+                    fallbackSize = new Vector3(4f, 2.5f, 3f);
+                    fallbackColor = new Color(0.55f, 0.34f, 0.18f);
+                    fallbackVerticalOffset = 1.25f;
+                    fallbackWoodCost = stableWoodCost;
+                    fallbackInteractionRange = stableInteractionRange;
+                    break;
+                default:
+                    fallbackSize = Vector3.one;
+                    fallbackColor = Color.white;
+                    fallbackVerticalOffset = 0f;
+                    fallbackWoodCost = 0;
+                    fallbackInteractionRange = 0f;
+                    break;
+            }
+
+            BuildingDefinition definition = GetBuildingDefinition(type);
+            if (definition == null)
+            {
+                return new ResolvedBuilding(
+                    fallbackPrimitive,
+                    fallbackSize,
+                    fallbackColor,
+                    fallbackVerticalOffset,
+                    fallbackWoodCost,
+                    fallbackInteractionRange);
+            }
+
+            return new ResolvedBuilding(
+                definition.PrimitiveType,
+                definition.VisualSize,
+                definition.VisualColor,
+                definition.VerticalOffset,
+                definition.WoodCost,
+                definition.InteractionRange);
+        }
 
         /// <summary>
         /// Gets the data for all buildings placed by this manager.
@@ -209,20 +336,22 @@ namespace Civilization.Building
                 return;
             }
 
-            if (!freeBuildForTesting && !TryPayWood(HomeWoodCost))
+            ResolvedBuilding homeConfig = ResolveBuilding(BuildingType.Home);
+            int homeWoodCost = homeConfig.WoodCost;
+            if (!freeBuildForTesting && !TryPayWood(homeWoodCost))
             {
                 return;
             }
 
-            Vector3 position = groundPosition + Vector3.up * 1.5f;
+            Vector3 position = groundPosition + Vector3.up * homeConfig.VerticalOffset;
             Quaternion rotation = Quaternion.LookRotation(forward, Vector3.up);
 
-            GameObject homeObject = CreateHomeObject(position, rotation);
+            GameObject homeObject = CreateHomeObject(homeConfig, position, rotation);
 
             if (!landPurchaseManager.TryClaimHexForHome(homeHex, playerMover.State.OwnerId))
             {
                 Destroy(homeObject);
-                if (!freeBuildForTesting && !playerGatherer.Inventory.TryAdd(ItemIds.Wood, HomeWoodCost))
+                if (!freeBuildForTesting && !playerGatherer.Inventory.TryAdd(ItemIds.Wood, homeWoodCost))
                 {
                     Debug.LogError("Failed to refund the Home cost after the hex claim failed.", this);
                 }
@@ -266,7 +395,10 @@ namespace Civilization.Building
                 return;
             }
 
-            GameObject homeObject = CreateHomeObject(gameState.HomePosition, Quaternion.identity);
+            GameObject homeObject = CreateHomeObject(
+                ResolveBuilding(BuildingType.Home),
+                gameState.HomePosition,
+                Quaternion.identity);
             HomeBuilding home = homeObject.AddComponent<HomeBuilding>();
             _homes.Add(home);
             AddBuildingData(BuildingType.Home, homeObject.transform);
@@ -357,7 +489,10 @@ namespace Civilization.Building
                 }
 
                 Quaternion rotation = Quaternion.identity;
-                GameObject houseObject = CreateNpcHouseObject(savedPosition, rotation);
+                GameObject houseObject = CreateNpcHouseObject(
+                    ResolveBuilding(BuildingType.NpcHouse),
+                    savedPosition,
+                    rotation);
                 AddBuildingData(BuildingType.NpcHouse, houseObject.transform);
                 string assignedStableId = npcManager.SpawnNpcsForHouse(
                     savedPosition,
@@ -426,7 +561,10 @@ namespace Civilization.Building
                 return;
             }
 
-            SetStableObject(CreateStableObject(gameState.StablePosition, Quaternion.identity));
+            SetStableObject(CreateStableObject(
+                ResolveBuilding(BuildingType.Stable),
+                gameState.StablePosition,
+                Quaternion.identity));
             AddBuildingData(BuildingType.Stable, _stableObject.transform);
             RefreshStableHorseVisuals(gameState);
         }
@@ -441,7 +579,8 @@ namespace Civilization.Building
                 return false;
             }
 
-            float maxDistanceSqr = stableInteractionRange * stableInteractionRange;
+            float interactionRange = ResolveBuilding(BuildingType.Stable).InteractionRange;
+            float maxDistanceSqr = interactionRange * interactionRange;
             if (_stableBarn != null &&
                 HorizontalDistanceSqrToFootprint(worldPosition, _stableBarn) <= maxDistanceSqr)
             {
@@ -614,14 +753,15 @@ namespace Civilization.Building
                 return;
             }
 
-            if (!freeBuildForTesting && !TryPayWood(stableWoodCost))
+            ResolvedBuilding stableConfig = ResolveBuilding(BuildingType.Stable);
+            if (!freeBuildForTesting && !TryPayWood(stableConfig.WoodCost))
             {
                 return;
             }
 
-            Vector3 position = groundPosition + Vector3.up * 1.25f;
+            Vector3 position = groundPosition + Vector3.up * stableConfig.VerticalOffset;
             Quaternion rotation = Quaternion.LookRotation(forward, Vector3.up);
-            SetStableObject(CreateStableObject(position, rotation));
+            SetStableObject(CreateStableObject(stableConfig, position, rotation));
             state.HasStable = true;
             state.StablePosition = position;
             AddBuildingData(BuildingType.Stable, _stableObject.transform);
@@ -629,16 +769,20 @@ namespace Civilization.Building
             _saveManager?.SaveNow();
         }
 
-        private static GameObject CreateStableObject(Vector3 position, Quaternion rotation)
+        private static GameObject CreateStableObject(
+            ResolvedBuilding config,
+            Vector3 position,
+            Quaternion rotation)
         {
             GameObject stableObject = new GameObject("Stable");
             stableObject.transform.SetPositionAndRotation(position, rotation);
-            CreateVisualCube(
+            CreateVisualPrimitive(
+                config.PrimitiveType,
                 stableObject.transform,
                 "Stable Barn",
                 Vector3.zero,
-                new Vector3(4f, 2.5f, 3f),
-                new Color(0.55f, 0.34f, 0.18f));
+                config.VisualSize,
+                config.VisualColor);
             return stableObject;
         }
 
@@ -650,7 +794,26 @@ namespace Civilization.Building
             Color color,
             bool keepCollider = true)
         {
-            GameObject visual = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            return CreateVisualPrimitive(
+                PrimitiveType.Cube,
+                parent,
+                objectName,
+                localPosition,
+                localScale,
+                color,
+                keepCollider);
+        }
+
+        private static GameObject CreateVisualPrimitive(
+            PrimitiveType primitiveType,
+            Transform parent,
+            string objectName,
+            Vector3 localPosition,
+            Vector3 localScale,
+            Color color,
+            bool keepCollider = true)
+        {
+            GameObject visual = GameObject.CreatePrimitive(primitiveType);
             visual.name = objectName;
             visual.transform.SetParent(parent, false);
             visual.transform.localPosition = localPosition;
@@ -668,33 +831,55 @@ namespace Civilization.Building
             return visual;
         }
 
-        private static GameObject CreateHomeObject(Vector3 position, Quaternion rotation)
+        private static GameObject CreateBuildingObject(
+            ResolvedBuilding config,
+            string objectName,
+            Vector3 position,
+            Quaternion rotation)
         {
-            GameObject homeObject = GameObject.CreatePrimitive(PrimitiveType.Cube);
-            homeObject.name = "Home";
-            homeObject.transform.SetPositionAndRotation(position, rotation);
-            homeObject.transform.localScale = new Vector3(4f, 3f, 4f);
-            homeObject.GetComponent<Renderer>().material.color = new Color(0.78f, 0.42f, 0.2f);
-            return homeObject;
+            GameObject buildingObject = GameObject.CreatePrimitive(config.PrimitiveType);
+            buildingObject.name = objectName;
+            buildingObject.transform.SetPositionAndRotation(position, rotation);
+            buildingObject.transform.localScale = config.VisualSize;
+            buildingObject.GetComponent<Renderer>().material.color = config.VisualColor;
+            return buildingObject;
         }
 
-        private static GameObject CreateNpcHouseObject(Vector3 position, Quaternion rotation)
+        private static GameObject CreateHomeObject(
+            ResolvedBuilding config,
+            Vector3 position,
+            Quaternion rotation)
         {
-            GameObject houseObject = GameObject.CreatePrimitive(PrimitiveType.Cube);
-            houseObject.name = "NPC House";
-            houseObject.transform.SetPositionAndRotation(position, rotation);
-            houseObject.transform.localScale = new Vector3(3f, 2.5f, 3f);
-            houseObject.GetComponent<Renderer>().material.color = new Color(0.35f, 0.62f, 0.55f);
-            return houseObject;
+            return CreateBuildingObject(config, "Home", position, rotation);
+        }
+
+        private static GameObject CreateNpcHouseObject(
+            ResolvedBuilding config,
+            Vector3 position,
+            Quaternion rotation)
+        {
+            return CreateBuildingObject(config, "NPC House", position, rotation);
         }
 
         /// <summary>
         /// Creates a wall visual spanning the supplied hex edge.
         /// </summary>
-        public static GameObject CreateWallSegment(Vector3 start, Vector3 end)
+        public static GameObject CreateWallSegment(
+            Vector3 start,
+            Vector3 end,
+            BuildingDefinition definition = null)
         {
-            const float wallHeight = 2f;
-            const float wallThickness = 0.5f;
+            Vector3 wallSize = definition != null
+                ? definition.VisualSize
+                : new Vector3(0.5f, 2f, 1f);
+            float wallHeight = wallSize.y;
+            float wallThickness = wallSize.x;
+            Color wallColor = definition != null
+                ? definition.VisualColor
+                : new Color(0.48f, 0.49f, 0.5f);
+            PrimitiveType wallPrimitive = definition != null
+                ? definition.PrimitiveType
+                : PrimitiveType.Cube;
             Vector3 direction = end - start;
             float length = direction.magnitude;
             if (length <= 0f)
@@ -702,13 +887,13 @@ namespace Civilization.Building
                 throw new System.ArgumentException("Wall edge endpoints must be different.", nameof(end));
             }
 
-            GameObject wallObject = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            GameObject wallObject = GameObject.CreatePrimitive(wallPrimitive);
             wallObject.name = "Territory Wall";
             wallObject.transform.SetPositionAndRotation(
                 (start + end) * 0.5f + Vector3.up * (wallHeight * 0.5f),
                 Quaternion.LookRotation(direction / length, Vector3.up));
             wallObject.transform.localScale = new Vector3(wallThickness, wallHeight, length + wallThickness);
-            wallObject.GetComponent<Renderer>().material.color = new Color(0.48f, 0.49f, 0.5f);
+            wallObject.GetComponent<Renderer>().material.color = wallColor;
             return wallObject;
         }
 
@@ -753,16 +938,17 @@ namespace Civilization.Building
                 return;
             }
 
+            int npcHouseCost = Pricing.NpcHouseWoodCost;
             int currentWood = playerGatherer.Inventory.GetAmount(ItemIds.Wood);
             bool spendSucceeded = true;
             if (!freeBuildForTesting)
             {
-                spendSucceeded = TryPayWood(npcHouseWoodCost);
+                spendSucceeded = TryPayWood(npcHouseCost);
             }
 
             Debug.Log(
                 $"N house placement: freeBuildForTesting={freeBuildForTesting}, " +
-                $"Wood={currentWood}, cost={npcHouseWoodCost}, Spend={(freeBuildForTesting ? "bypassed" : spendSucceeded.ToString())}",
+                $"Wood={currentWood}, cost={npcHouseCost}, Spend={(freeBuildForTesting ? "bypassed" : spendSucceeded.ToString())}",
                 this);
 
             if (!spendSucceeded)
@@ -770,9 +956,10 @@ namespace Civilization.Building
                 return;
             }
 
-            Vector3 position = groundPosition + Vector3.up * 1.25f;
+            ResolvedBuilding npcHouseConfig = ResolveBuilding(BuildingType.NpcHouse);
+            Vector3 position = groundPosition + Vector3.up * npcHouseConfig.VerticalOffset;
             Quaternion rotation = Quaternion.LookRotation(forward, Vector3.up);
-            GameObject houseObject = CreateNpcHouseObject(position, rotation);
+            GameObject houseObject = CreateNpcHouseObject(npcHouseConfig, position, rotation);
 
             AddBuildingData(BuildingType.NpcHouse, houseObject.transform);
             playerMover.State.EnsureInitialized();
@@ -811,20 +998,11 @@ namespace Civilization.Building
                 return false;
             }
 
-            int requiredHexes;
-            int requiredWood;
-            if (state.ClanLevel == 1)
-            {
-                requiredHexes = level2OwnedHexes;
-                requiredWood = level2WoodCost;
-            }
-            else
-            {
-                requiredHexes = level3OwnedHexes;
-                requiredWood = level3WoodCost;
-            }
-
-            if (state.OwnedHexes.Count < requiredHexes)
+            if (!Pricing.CanUpgradeClanByLand(
+                    state.ClanLevel,
+                    state.OwnedHexes.Count,
+                    out int requiredHexes,
+                    out int requiredWood))
             {
                 Debug.Log($"Clan upgrade requires {requiredHexes} owned hexes.", this);
                 return false;
@@ -843,11 +1021,7 @@ namespace Civilization.Building
 
         private bool TryPayWood(int amount)
         {
-            var cost = new Dictionary<string, int>
-            {
-                { ItemIds.Wood, amount }
-            };
-            if (!playerGatherer.Inventory.Spend(cost))
+            if (!playerGatherer.Inventory.Spend(ResourceCosts.ForWood(amount)))
             {
                 Debug.LogWarning($"Not enough Wood to build. Required: {amount}.", this);
                 Civilization.UI.PlayerVitalsHud.ShowRefusedAction("Not enough resources");

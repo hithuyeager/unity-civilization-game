@@ -1,4 +1,6 @@
 ﻿<Solution>
-  <Project Path="Assembly-CSharp.csproj" />
-  <Project Path="Assembly-CSharp-Editor.csproj" />
+  <Project Path="Project.Gameplay.csproj" />
+  <Project Path="Project.Tests.Editor.csproj" />
+  <Project Path="Project.Core.csproj" />
+  <Project Path="Project.Tests.PlayMode.csproj" />
 </Solution>

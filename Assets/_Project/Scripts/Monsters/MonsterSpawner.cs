@@ -11,12 +11,12 @@ namespace Civilization.Monsters
     /// </summary>
     public sealed class MonsterSpawner : MonoBehaviour
     {
-        private const int SpawnCount = 6;
+        private const int DefaultWildSpawnCount = 6;
         private const int MaxSpawnAttempts = 128;
         private const float ForestSpawnInset = 0.7f;
         private const float HorseSpawnRetrySeconds = 5f;
 
-        private static readonly MonsterSpecies[] SpawnableSpecies =
+        private static readonly MonsterSpecies[] FallbackSpawnableSpecies =
         {
             MonsterSpecies.Bird,
             MonsterSpecies.Dog
@@ -27,12 +27,83 @@ namespace Civilization.Monsters
             public float ReadyTime;
         }
 
+        private readonly struct ResolvedMonster
+        {
+            public ResolvedMonster(
+                MonsterSpecies species,
+                string displayName,
+                float maxHp,
+                float roamingRadius,
+                int wildSpawnWeight,
+                int populationCount,
+                float respawnDelaySeconds,
+                PrimitiveType primitiveType,
+                Vector3 visualScale,
+                float heightOffset,
+                Color color,
+                float attackDamage,
+                float windUpSeconds,
+                float attackRange,
+                float chaseRange,
+                float giveUpRange,
+                float chaseSpeedMultiplier,
+                float attackCooldownSeconds,
+                float defenderAttackDamage,
+                float defenderAttackIntervalSeconds)
+            {
+                Species = species;
+                DisplayName = displayName;
+                MaxHp = maxHp;
+                RoamingRadius = roamingRadius;
+                WildSpawnWeight = wildSpawnWeight;
+                PopulationCount = populationCount;
+                RespawnDelaySeconds = respawnDelaySeconds;
+                PrimitiveType = primitiveType;
+                VisualScale = visualScale;
+                HeightOffset = heightOffset;
+                Color = color;
+                AttackDamage = attackDamage;
+                WindUpSeconds = windUpSeconds;
+                AttackRange = attackRange;
+                ChaseRange = chaseRange;
+                GiveUpRange = giveUpRange;
+                ChaseSpeedMultiplier = chaseSpeedMultiplier;
+                AttackCooldownSeconds = attackCooldownSeconds;
+                DefenderAttackDamage = defenderAttackDamage;
+                DefenderAttackIntervalSeconds = defenderAttackIntervalSeconds;
+            }
+
+            public MonsterSpecies Species { get; }
+            public string DisplayName { get; }
+            public float MaxHp { get; }
+            public float RoamingRadius { get; }
+            public int WildSpawnWeight { get; }
+            public int PopulationCount { get; }
+            public float RespawnDelaySeconds { get; }
+            public PrimitiveType PrimitiveType { get; }
+            public Vector3 VisualScale { get; }
+            public float HeightOffset { get; }
+            public Color Color { get; }
+            public float AttackDamage { get; }
+            public float WindUpSeconds { get; }
+            public float AttackRange { get; }
+            public float ChaseRange { get; }
+            public float GiveUpRange { get; }
+            public float ChaseSpeedMultiplier { get; }
+            public float AttackCooldownSeconds { get; }
+            public float DefenderAttackDamage { get; }
+            public float DefenderAttackIntervalSeconds { get; }
+        }
+
         [SerializeField] private bool enableSpawning = true;
         [SerializeField] private Transform playerTransform;
+        [SerializeField, Min(1)] private int wildMonsterCount = DefaultWildSpawnCount;
         [SerializeField, Min(1f)] private float maxHp = 100f;
         [SerializeField, Min(0f)] private float roamingRadius = 3f;
         [SerializeField, Min(0f)] private float minimumPlayerSpawnDistance = 25f;
         [SerializeField, Min(0f)] private float spawnBoundaryPadding = 5f;
+        [Header("Monster definitions")]
+        [SerializeField] private MonsterDefinition[] monsterDefinitions = Array.Empty<MonsterDefinition>();
 
         [Header("Horses")]
         [SerializeField, Min(0)] private int horseCount = 3;
@@ -91,11 +162,23 @@ namespace Civilization.Monsters
 
             Bounds planeBounds = _planeBounds;
             float minimumDistanceSquared = minimumPlayerSpawnDistance * minimumPlayerSpawnDistance;
-            for (int i = 0; i < SpawnCount; i++)
+            MonsterSpecies[] spawnableSpecies = BuildWildSpawnSpeciesTable();
+            MonsterSpecies guaranteedFirstSpecies = spawnableSpecies[0];
+            for (int i = 0; i < spawnableSpecies.Length; i++)
+            {
+                if (spawnableSpecies[i] == MonsterSpecies.Dog)
+                {
+                    guaranteedFirstSpecies = MonsterSpecies.Dog;
+                    break;
+                }
+            }
+
+            int spawnCount = Mathf.Max(1, wildMonsterCount);
+            for (int i = 0; i < spawnCount; i++)
             {
                 MonsterSpecies species = i == 0
-                    ? MonsterSpecies.Dog
-                    : SpawnableSpecies[UnityEngine.Random.Range(0, SpawnableSpecies.Length)];
+                    ? guaranteedFirstSpecies
+                    : spawnableSpecies[UnityEngine.Random.Range(0, spawnableSpecies.Length)];
                 Vector3 spawnPosition = ChooseSpawnPosition(
                     planeBounds,
                     _minX,
@@ -116,13 +199,146 @@ namespace Civilization.Monsters
             _landPurchaseManager = FindAnyObjectByType<LandPurchaseManager>();
 
             // Initial horses are queued for Update so restored territories and walls exist before checks.
-            for (int i = 0; i < horseCount; i++)
+            ResolvedMonster horseConfig = ResolveMonster(MonsterSpecies.Horse);
+            for (int i = 0; i < horseConfig.PopulationCount; i++)
             {
                 _pendingHorseRespawns.Add(new PendingHorseRespawn
                 {
                     ReadyTime = Time.time
                 });
             }
+        }
+
+        /// <summary>
+        /// Resolves a configured monster definition by species, or null when none is assigned.
+        /// </summary>
+        public MonsterDefinition GetMonsterDefinition(MonsterSpecies species)
+        {
+            if (monsterDefinitions == null)
+            {
+                return null;
+            }
+
+            for (int i = 0; i < monsterDefinitions.Length; i++)
+            {
+                MonsterDefinition candidate = monsterDefinitions[i];
+                if (candidate != null && candidate.Species == species)
+                {
+                    return candidate;
+                }
+            }
+
+            return null;
+        }
+
+        private MonsterSpecies[] BuildWildSpawnSpeciesTable()
+        {
+            var table = new List<MonsterSpecies>();
+            if (monsterDefinitions != null)
+            {
+                for (int i = 0; i < monsterDefinitions.Length; i++)
+                {
+                    MonsterDefinition definition = monsterDefinitions[i];
+                    if (definition == null || definition.WildSpawnWeight <= 0)
+                    {
+                        continue;
+                    }
+
+                    int weight = Mathf.Min(definition.WildSpawnWeight, 100);
+                    for (int j = 0; j < weight; j++)
+                    {
+                        table.Add(definition.Species);
+                    }
+                }
+            }
+
+            if (table.Count == 0)
+            {
+                table.AddRange(FallbackSpawnableSpecies);
+            }
+
+            return table.ToArray();
+        }
+
+        private ResolvedMonster ResolveMonster(MonsterSpecies species)
+        {
+            PrimitiveType fallbackPrimitive;
+            Vector3 fallbackScale;
+            float fallbackHeightOffset;
+            Color fallbackColor;
+            switch (species)
+            {
+                case MonsterSpecies.Horse:
+                    fallbackPrimitive = PrimitiveType.Cube;
+                    fallbackScale = new Vector3(1.5f, 1.2f, 2f);
+                    fallbackHeightOffset = 0.6f;
+                    fallbackColor = new Color(0.45f, 0.24f, 0.1f);
+                    break;
+                case MonsterSpecies.Bird:
+                    fallbackPrimitive = PrimitiveType.Sphere;
+                    fallbackScale = Vector3.one * 0.8f;
+                    fallbackHeightOffset = 2f;
+                    fallbackColor = Color.cyan;
+                    break;
+                case MonsterSpecies.Dog:
+                    fallbackPrimitive = PrimitiveType.Cube;
+                    fallbackScale = new Vector3(1.2f, 0.9f, 1.4f);
+                    fallbackHeightOffset = 0.45f;
+                    fallbackColor = new Color(0.72f, 0.55f, 0.35f);
+                    break;
+                default:
+                    throw new ArgumentOutOfRangeException(nameof(species), species, "Unsupported spawn species.");
+            }
+
+            MonsterDefinition definition = GetMonsterDefinition(species);
+            if (definition == null)
+            {
+                return new ResolvedMonster(
+                    species,
+                    species.ToString(),
+                    Mathf.Max(0.01f, maxHp),
+                    Mathf.Max(0f, roamingRadius),
+                    0,
+                    species == MonsterSpecies.Horse ? Mathf.Max(0, horseCount) : 0,
+                    species == MonsterSpecies.Horse ? Mathf.Max(0f, horseRespawnDelaySeconds) : 0f,
+                    fallbackPrimitive,
+                    fallbackScale,
+                    fallbackHeightOffset,
+                    fallbackColor,
+                    dogAttackDamage,
+                    dogWindUpSeconds,
+                    dogAttackRange,
+                    dogChaseRange,
+                    dogGiveUpRange,
+                    dogChaseSpeedMultiplier,
+                    dogAttackCooldownSeconds,
+                    dogDefenderAttackDamage,
+                    dogDefenderAttackIntervalSeconds);
+            }
+
+            return new ResolvedMonster(
+                species,
+                string.IsNullOrWhiteSpace(definition.DisplayName)
+                    ? species.ToString()
+                    : definition.DisplayName,
+                Mathf.Max(0.01f, definition.MaxHp),
+                Mathf.Max(0f, definition.RoamingRadius),
+                Mathf.Max(0, definition.WildSpawnWeight),
+                Mathf.Max(0, definition.PopulationCount),
+                Mathf.Max(0f, definition.RespawnDelaySeconds),
+                definition.PrimitiveType,
+                definition.VisualScale,
+                Mathf.Max(0f, definition.HeightOffset),
+                definition.Color,
+                definition.AttackDamage,
+                definition.WindUpSeconds,
+                definition.AttackRange,
+                definition.ChaseRange,
+                definition.GiveUpRange,
+                definition.ChaseSpeedMultiplier,
+                definition.AttackCooldownSeconds,
+                definition.DefenderAttackDamage,
+                definition.DefenderAttackIntervalSeconds);
         }
 
         private bool TryCachePlaneBounds(bool throwOnFailure = true)
@@ -250,53 +466,26 @@ namespace Civilization.Monsters
 
         private WildMonster SpawnMonster(MonsterSpecies species, Vector3 position, Bounds planeBounds)
         {
-            PrimitiveType primitiveType;
-            Vector3 scale;
-            float heightOffset;
-            Color color;
-            switch (species)
-            {
-                case MonsterSpecies.Horse:
-                    primitiveType = PrimitiveType.Cube;
-                    scale = new Vector3(1.5f, 1.2f, 2f);
-                    heightOffset = 0.6f;
-                    color = new Color(0.45f, 0.24f, 0.1f);
-                    break;
-                case MonsterSpecies.Bird:
-                    primitiveType = PrimitiveType.Sphere;
-                    scale = Vector3.one * 0.8f;
-                    heightOffset = 2f;
-                    color = Color.cyan;
-                    break;
-                case MonsterSpecies.Dog:
-                    primitiveType = PrimitiveType.Cube;
-                    scale = new Vector3(1.2f, 0.9f, 1.4f);
-                    heightOffset = 0.45f;
-                    color = new Color(0.72f, 0.55f, 0.35f);
-                    break;
-                default:
-                    throw new ArgumentOutOfRangeException(nameof(species), species, "Unsupported spawn species.");
-            }
-
-            position.y += heightOffset;
-            GameObject monsterObject = GameObject.CreatePrimitive(primitiveType);
-            monsterObject.name = $"Wild {species}";
+            ResolvedMonster config = ResolveMonster(species);
+            position.y += config.HeightOffset;
+            GameObject monsterObject = GameObject.CreatePrimitive(config.PrimitiveType);
+            monsterObject.name = $"Wild {config.DisplayName}";
             monsterObject.transform.position = position;
-            monsterObject.transform.localScale = scale;
-            monsterObject.GetComponent<Renderer>().material.color = color;
+            monsterObject.transform.localScale = config.VisualScale;
+            monsterObject.GetComponent<Renderer>().material.color = config.Color;
 
             WildMonster monster = monsterObject.AddComponent<WildMonster>();
-            monster.Initialize(species, maxHp, roamingRadius, playerTransform, planeBounds);
+            monster.Initialize(species, config.MaxHp, config.RoamingRadius, playerTransform, planeBounds);
             monster.ConfigureDogCombat(
-                dogAttackDamage,
-                dogWindUpSeconds,
-                dogAttackRange,
-                dogChaseRange,
-                dogGiveUpRange,
-                dogChaseSpeedMultiplier,
-                dogAttackCooldownSeconds,
-                dogDefenderAttackDamage,
-                dogDefenderAttackIntervalSeconds);
+                config.AttackDamage,
+                config.WindUpSeconds,
+                config.AttackRange,
+                config.ChaseRange,
+                config.GiveUpRange,
+                config.ChaseSpeedMultiplier,
+                config.AttackCooldownSeconds,
+                config.DefenderAttackDamage,
+                config.DefenderAttackIntervalSeconds);
             return monster;
         }
 
@@ -416,7 +605,7 @@ namespace Civilization.Monsters
 
         private void HandleHorseLost(WildMonster horse)
         {
-            float delay = Mathf.Max(0f, horseRespawnDelaySeconds);
+            float delay = Mathf.Max(0f, ResolveMonster(MonsterSpecies.Horse).RespawnDelaySeconds);
             _pendingHorseRespawns.Add(new PendingHorseRespawn
             {
                 ReadyTime = Time.time + delay

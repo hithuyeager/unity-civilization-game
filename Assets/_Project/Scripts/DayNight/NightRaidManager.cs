@@ -22,6 +22,8 @@ namespace Civilization.DayNight
         [SerializeField] private HexGridManager gridManager;
         [SerializeField] private ThirdPersonLandMover playerMover;
 
+        [SerializeField] private RaidDefinition raidDefinition;
+
         [Header("Raid Rules")]
         [SerializeField, Min(1)] private int requiredClanLevel = 2;
         [SerializeField, Min(1)] private int vampireCount = 3;
@@ -80,6 +82,7 @@ namespace Civilization.DayNight
         public event Action SpawnAttemptFailed;
 
         public NightRaidSession Session => _session;
+        public RaidDefinition Definition => raidDefinition;
         public IReadOnlyList<VampireRaider> ActiveVampires => _activeVampires;
         public int ActiveVampireCount => _activeVampires.Count;
         public bool IsRaidActive => _session != null && _session.IsActive;
@@ -88,11 +91,45 @@ namespace Civilization.DayNight
 
         private void Awake()
         {
+            ApplyRaidDefinition();
             _session = new NightRaidSession(new NightRaidSettings(
                 requiredClanLevel,
                 vampireCount,
                 spawnRetrySeconds));
             WireReferences();
+        }
+
+        private void ApplyRaidDefinition()
+        {
+            if (raidDefinition == null)
+            {
+                return;
+            }
+
+            requiredClanLevel = Mathf.Max(1, raidDefinition.RequiredClanLevel);
+            vampireCount = Mathf.Max(1, raidDefinition.VampireCount);
+            spawnRetrySeconds = Mathf.Max(0f, raidDefinition.SpawnRetrySeconds);
+            spawnDistanceMin = Mathf.Max(0f, raidDefinition.SpawnDistanceMin);
+            spawnDistanceMax = Mathf.Max(spawnDistanceMin, raidDefinition.SpawnDistanceMax);
+            spawnDistanceStep = Mathf.Max(0.01f, raidDefinition.SpawnDistanceStep);
+            spawnAlongOffset = Mathf.Max(0f, raidDefinition.SpawnAlongOffset);
+            spawnMinimumSeparation = Mathf.Max(0f, raidDefinition.SpawnMinimumSeparation);
+            spawnBuildingClearance = Mathf.Max(0f, raidDefinition.SpawnBuildingClearance);
+            spawnResourceClearance = Mathf.Max(0f, raidDefinition.SpawnResourceClearance);
+            spawnPerimeterClearance = Mathf.Max(0f, raidDefinition.SpawnPerimeterClearance);
+            spawnHeightOffset = Mathf.Max(0f, raidDefinition.SpawnHeightOffset);
+            vampireMaxHp = Mathf.Max(0.01f, raidDefinition.VampireMaxHp);
+            vampireMoveSpeed = Mathf.Max(0f, raidDefinition.VampireMoveSpeed);
+            vampireAttackDamage = Mathf.Max(0f, raidDefinition.VampireAttackDamage);
+            vampireWallDamage = Mathf.Max(0f, raidDefinition.VampireWallDamage);
+            vampireAttackIntervalSeconds = Mathf.Max(0.01f, raidDefinition.VampireAttackIntervalSeconds);
+            vampireAttackRange = Mathf.Max(0f, raidDefinition.VampireAttackRange);
+            vampireStuckCheckSeconds = Mathf.Max(0.01f, raidDefinition.VampireStuckCheckSeconds);
+            vampireStuckMinProgress = Mathf.Max(0f, raidDefinition.VampireStuckMinProgress);
+            vampireStuckRepositionDistance = Mathf.Max(0f, raidDefinition.VampireStuckRepositionDistance);
+            vampireBreachInsetDistance = Mathf.Max(0f, raidDefinition.VampireBreachInsetDistance);
+            vampireScale = raidDefinition.VampireScale;
+            vampireColor = raidDefinition.VampireColor;
         }
 
         private void Start()

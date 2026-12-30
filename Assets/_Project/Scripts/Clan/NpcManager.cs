@@ -31,6 +31,9 @@ namespace Civilization.Clan
         [SerializeField, Min(1f)] private float guardBaseMaxHp = 100f;
         [SerializeField, Min(0f)] private float guardHpBonusPerClanLevelAbove1 = 0.2f;
 
+        [Header("NPC definitions")]
+        [SerializeField] private NpcDefinition[] npcDefinitions = Array.Empty<NpcDefinition>();
+
         private readonly List<NpcData> _npcs = new();
         private readonly List<GameObject> _npcObjects = new();
         private readonly Dictionary<string, GuardColliderState> _guardColliderStates =
@@ -109,6 +112,138 @@ namespace Civilization.Clan
         /// Gets whether NPCs have been unlocked by placing a house.
         /// </summary>
         public bool NpcsUnlocked { get; private set; }
+
+        /// <summary>
+        /// Gets the configured villager visual scale, falling back to the legacy default.
+        /// </summary>
+        public float NpcVisualScale
+        {
+            get
+            {
+                NpcDefinition definition = GetNpcDefinition(NpcRole.Villager);
+                return definition != null ? definition.VisualScale : NpcScale;
+            }
+        }
+
+        private float GuardDetectionRange
+        {
+            get
+            {
+                NpcDefinition definition = GetNpcDefinition(NpcRole.Guard);
+                return definition != null ? definition.GuardDetectionRange : guardDetectionRange;
+            }
+        }
+
+        private float GuardLeashRange
+        {
+            get
+            {
+                NpcDefinition definition = GetNpcDefinition(NpcRole.Guard);
+                return definition != null ? definition.GuardLeashRange : guardLeashRange;
+            }
+        }
+
+        private float GuardAttackRange
+        {
+            get
+            {
+                NpcDefinition definition = GetNpcDefinition(NpcRole.Guard);
+                return definition != null ? definition.GuardAttackRange : guardAttackRange;
+            }
+        }
+
+        private float GuardAttackDamage
+        {
+            get
+            {
+                NpcDefinition definition = GetNpcDefinition(NpcRole.Guard);
+                return definition != null ? definition.GuardAttackDamage : guardAttackDamage;
+            }
+        }
+
+        private float GuardAttackInterval
+        {
+            get
+            {
+                NpcDefinition definition = GetNpcDefinition(NpcRole.Guard);
+                return definition != null ? definition.GuardAttackInterval : guardAttackInterval;
+            }
+        }
+
+        private float GuardMoveSpeed
+        {
+            get
+            {
+                NpcDefinition definition = GetNpcDefinition(NpcRole.Guard);
+                return definition != null ? definition.GuardMoveSpeed : guardMoveSpeed;
+            }
+        }
+
+        private float GuardBaseMaxHp
+        {
+            get
+            {
+                NpcDefinition definition = GetNpcDefinition(NpcRole.Guard);
+                return definition != null ? definition.GuardBaseMaxHp : guardBaseMaxHp;
+            }
+        }
+
+        private float GuardHpBonusPerClanLevelAbove1
+        {
+            get
+            {
+                NpcDefinition definition = GetNpcDefinition(NpcRole.Guard);
+                return definition != null
+                    ? definition.GuardHpBonusPerClanLevelAbove1
+                    : guardHpBonusPerClanLevelAbove1;
+            }
+        }
+
+        /// <summary>
+        /// Resolves a configured NPC definition by role, or null when none is assigned.
+        /// </summary>
+        public NpcDefinition GetNpcDefinition(NpcRole role)
+        {
+            if (npcDefinitions == null)
+            {
+                return null;
+            }
+
+            for (int i = 0; i < npcDefinitions.Length; i++)
+            {
+                NpcDefinition candidate = npcDefinitions[i];
+                if (candidate != null && candidate.Role == role)
+                {
+                    return candidate;
+                }
+            }
+
+            return null;
+        }
+
+        private string GetFemaleJob()
+        {
+            NpcDefinition definition = GetNpcDefinition(NpcRole.Villager);
+            return definition != null && !string.IsNullOrWhiteSpace(definition.FemaleJob)
+                ? definition.FemaleJob
+                : "Gathering Wood";
+        }
+
+        private string GetMaleJob()
+        {
+            NpcDefinition definition = GetNpcDefinition(NpcRole.Villager);
+            return definition != null && !string.IsNullOrWhiteSpace(definition.MaleJob)
+                ? definition.MaleJob
+                : "Idle";
+        }
+
+        private string GetGuardJob()
+        {
+            NpcDefinition definition = GetNpcDefinition(NpcRole.Guard);
+            return definition != null && !string.IsNullOrWhiteSpace(definition.GuardJob)
+                ? definition.GuardJob
+                : "Guarding Gate";
+        }
 
         private void Awake()
         {
@@ -227,9 +362,9 @@ namespace Civilization.Clan
             Vector3 targetPosition = target.TargetPosition;
             FacePosition(guard.NpcObject, currentPosition, targetPosition);
             float distance = FlatDistance(currentPosition, targetPosition);
-            if (distance <= guardAttackRange)
+            if (distance <= GuardAttackRange)
             {
-                float attackDamage = ClanCombatScaling.ScaleDamage(guardAttackDamage, _clanLevel);
+                float attackDamage = ClanCombatScaling.ScaleDamage(GuardAttackDamage, _clanLevel);
                 if (guard.AttackCooldownRemaining <= 0f && attackDamage > 0f)
                 {
                     DefenderHandle handle = DefenderHandle.ForGuard(guard.StableId);
@@ -243,7 +378,7 @@ namespace Civilization.Clan
                     }
                     else
                     {
-                        guard.AttackCooldownRemaining = guardAttackInterval;
+                        guard.AttackCooldownRemaining = GuardAttackInterval;
                         string targetName = target is WildMonster dog && dog.Data != null
                             ? dog.Data.Species.ToString()
                             : "Vampire";
@@ -260,7 +395,7 @@ namespace Civilization.Clan
                 return;
             }
 
-            float step = guardMoveSpeed * deltaTime;
+            float step = GuardMoveSpeed * deltaTime;
             if (step <= 0f)
             {
                 return;
@@ -288,7 +423,7 @@ namespace Civilization.Clan
                 return;
             }
 
-            float step = guardMoveSpeed * deltaTime;
+            float step = GuardMoveSpeed * deltaTime;
             if (step <= 0f)
             {
                 return;
@@ -353,7 +488,7 @@ namespace Civilization.Clan
             return FindNearestHostileTarget(
                 guard.PostPosition,
                 guard.PostPosition,
-                guardDetectionRange,
+                GuardDetectionRange,
                 monsters,
                 vampires);
         }
@@ -585,7 +720,7 @@ namespace Civilization.Clan
 
         private bool IsBeyondLeash(GuardState guard, Vector3 position)
         {
-            return FlatDistance(guard.PostPosition, position) > guardLeashRange;
+            return FlatDistance(guard.PostPosition, position) > GuardLeashRange;
         }
 
         private bool IsPathBlocked(Vector3 from, Vector3 to)
@@ -616,14 +751,15 @@ namespace Civilization.Clan
             Vector3 offset = position - postPosition;
             offset.y = 0f;
             float distanceSq = offset.sqrMagnitude;
-            float maxDistanceSq = guardLeashRange * guardLeashRange;
+            float leashRange = GuardLeashRange;
+            float maxDistanceSq = leashRange * leashRange;
             if (distanceSq <= maxDistanceSq || distanceSq <= 0.000001f)
             {
                 position.y = postPosition.y;
                 return position;
             }
 
-            float scale = guardLeashRange / Mathf.Sqrt(distanceSq);
+            float scale = leashRange / Mathf.Sqrt(distanceSq);
             Vector3 clamped = postPosition + offset * scale;
             clamped.y = postPosition.y;
             return clamped;
@@ -687,10 +823,21 @@ namespace Civilization.Clan
             }
 
             NpcsUnlocked = true;
+            NpcDefinition villager = GetNpcDefinition(NpcRole.Villager);
+            float horizontalOffset = villager != null ? villager.HouseSpawnHorizontalOffset : 2.25f;
+            float centerOffset = villager != null
+                ? villager.HouseSpawnVerticalOffset
+                : NpcCenterOffsetFromHouse;
+            Color femaleColor = villager != null
+                ? villager.FemaleColor
+                : new Color(0.2f, 0.75f, 0.9f);
+            Color maleColor = villager != null
+                ? villager.MaleColor
+                : new Color(0.95f, 0.55f, 0.2f);
             SpawnNpc(
-                housePosition + new Vector3(-2.25f, NpcCenterOffsetFromHouse, 0f),
+                housePosition + new Vector3(-horizontalOffset, centerOffset, 0f),
                 ownerId,
-                new Color(0.2f, 0.75f, 0.9f),
+                femaleColor,
                 true,
                 housePosition,
                 null);
@@ -698,9 +845,9 @@ namespace Civilization.Clan
                 ? Guid.NewGuid().ToString("N")
                 : maleStableId.Trim();
             SpawnNpc(
-                housePosition + new Vector3(2.25f, NpcCenterOffsetFromHouse, 0f),
+                housePosition + new Vector3(horizontalOffset, centerOffset, 0f),
                 ownerId,
-                new Color(0.95f, 0.55f, 0.2f),
+                maleColor,
                 false,
                 housePosition,
                 resolvedMaleId);
@@ -717,10 +864,13 @@ namespace Civilization.Clan
             Vector3 housePosition,
             string stableId)
         {
-            GameObject npcObject = GameObject.CreatePrimitive(PrimitiveType.Capsule);
+            NpcDefinition villager = GetNpcDefinition(NpcRole.Villager);
+            PrimitiveType primitiveType = villager != null ? villager.PrimitiveType : PrimitiveType.Capsule;
+            float visualScale = villager != null ? villager.VisualScale : NpcScale;
+            GameObject npcObject = GameObject.CreatePrimitive(primitiveType);
             npcObject.name = isFemale ? $"Female Gatherer {_nextNpcId}" : $"Male NPC {_nextNpcId}";
             npcObject.transform.SetPositionAndRotation(position, Quaternion.identity);
-            npcObject.transform.localScale = Vector3.one * NpcScale;
+            npcObject.transform.localScale = Vector3.one * visualScale;
             npcObject.GetComponent<Renderer>().material.color = color;
 
             if (isFemale)
@@ -743,7 +893,7 @@ namespace Civilization.Clan
                 HomePosition = position,
                 HomeRotation = Quaternion.identity,
                 OwnerId = ownerId,
-                CurrentJob = isFemale ? "Gathering Wood" : "Idle",
+                CurrentJob = isFemale ? GetFemaleJob() : GetMaleJob(),
                 IsFemale = isFemale
             });
 
@@ -914,9 +1064,9 @@ namespace Civilization.Clan
         private float CalculateGuardMaxHp()
         {
             return ClanCombatScaling.ScaleDefenderHealth(
-                guardBaseMaxHp,
+                GuardBaseMaxHp,
                 _clanLevel,
-                guardHpBonusPerClanLevelAbove1);
+                GuardHpBonusPerClanLevelAbove1);
         }
 
         private void EnsureGuardHealth(GuardState guard)
@@ -1000,7 +1150,7 @@ namespace Civilization.Clan
                 }
 
                 EnsureGuardHealth(guardState);
-                npc.CurrentJob = "Guarding Gate";
+                npc.CurrentJob = GetGuardJob();
                 return true;
             }
 
@@ -1016,7 +1166,7 @@ namespace Civilization.Clan
             _guardStates.Add(stableId, newGuard);
             npcObject.transform.SetPositionAndRotation(position, rotation);
             npc.Position = position;
-            npc.CurrentJob = "Guarding Gate";
+            npc.CurrentJob = GetGuardJob();
             return true;
         }
 
@@ -1088,7 +1238,7 @@ namespace Civilization.Clan
 
             npcObject.transform.SetPositionAndRotation(npc.HomePosition, npc.HomeRotation);
             npc.Position = npc.HomePosition;
-            npc.CurrentJob = "Idle";
+            npc.CurrentJob = GetMaleJob();
             return true;
         }
 

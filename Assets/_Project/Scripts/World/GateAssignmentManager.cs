@@ -16,8 +16,6 @@ namespace Civilization.World
     /// </summary>
     public sealed class GateAssignmentManager : MonoBehaviour
     {
-        private static readonly float[] ExtraOffsets = { 0f, 0.75f, 1.5f, 2.5f, 4f };
-
         [SerializeField, Min(1f)] private float interactionRange = 5f;
         [SerializeField, Min(0f)] private float guardClearance = 0.45f;
         [SerializeField, Min(0.5f)] private float bossMaxHeight = 2.4f;
@@ -83,22 +81,6 @@ namespace Civilization.World
 
         internal int ClanLevel => _clanLevel;
         internal GateDefenseSession Defense => _defense;
-
-        private readonly struct GateFrame
-        {
-            public GateFrame(Vector3 midpoint, Vector3 along, Vector3 outward, float clearWidth)
-            {
-                Midpoint = midpoint;
-                Along = along;
-                Outward = outward;
-                ClearWidth = clearWidth;
-            }
-
-            public Vector3 Midpoint { get; }
-            public Vector3 Along { get; }
-            public Vector3 Outward { get; }
-            public float ClearWidth { get; }
-        }
 
         public bool IsNearGate { get; private set; }
         public bool IsPanelOpen => _panelOpen;
@@ -187,8 +169,10 @@ namespace Civilization.World
             GameState state = State;
             bool hasFrame = TryGetGateFrame(out GateFrame frame);
             IsNearGate = hasFrame &&
-                         FlatDistanceSquared(_playerMover.transform.position, frame.Midpoint) <=
-                         interactionRange * interactionRange;
+                         GateAssignmentRules.IsNearGate(
+                             _playerMover.transform.position,
+                             frame,
+                             interactionRange);
 
             if (_panelOpen && !IsNearGate)
             {
@@ -340,9 +324,11 @@ namespace Civilization.World
                 return false;
             }
 
-            float outsideDistance = NpcManager.NpcScale * 0.5f + guardClearance;
-            wallCheckStart = midpoint + outward * outsideDistance;
-            wallCheckStart.y = midpoint.y;
+            wallCheckStart = GateAssignmentRules.CalculateBossTriggerWallCheckStart(
+                midpoint,
+                outward,
+                _npcManager != null ? _npcManager.NpcVisualScale : NpcManager.NpcScale,
+                guardClearance);
             return true;
         }
 
@@ -566,13 +552,7 @@ namespace Civilization.World
                 _stationedGuardIds.Remove(stableId);
             }
 
-            float halfOpening = frame.ClearWidth * 0.5f;
-            float guardRadius = NpcManager.NpcScale * 0.5f;
-            float lateralDistance = halfOpening + guardClearance + guardRadius;
-            float outsideDistance = guardRadius + guardClearance;
-            Quaternion outwardRotation = Quaternion.LookRotation(frame.Outward, Vector3.up);
-
-            for (int i = 0; i < desired.Count && i < 2; i++)
+            for (int i = 0; i < desired.Count && i < GateAssignmentRules.MaxGuardCount; i++)
             {
                 string stableId = desired[i];
                 if (!_npcManager.TryGetMale(stableId, out _, out _))
@@ -582,11 +562,17 @@ namespace Civilization.World
                     continue;
                 }
 
-                float side = i == 0 ? -1f : 1f;
-                Vector3 position = frame.Midpoint +
-                                   frame.Along * (side * lateralDistance) +
-                                   frame.Outward * outsideDistance;
-                position.y = frame.Midpoint.y + NpcManager.NpcScale;
+                if (!GateAssignmentRules.TryCalculateGuardStation(
+                        frame,
+                        i,
+                        _npcManager.NpcVisualScale,
+                        guardClearance,
+                        out Vector3 position,
+                        out Quaternion outwardRotation))
+                {
+                    continue;
+                }
+
                 if (_npcManager.StationMale(stableId, position, outwardRotation))
                 {
                     _stationedGuardIds.Add(stableId);
@@ -696,33 +682,25 @@ namespace Civilization.World
             _bossDisplay.transform.localRotation = Quaternion.identity;
             _bossDisplay.transform.localScale = Vector3.one;
             if (!TryCalculateBossBounds(out Bounds baseBounds) ||
-                baseBounds.size.x <= 0.001f ||
-                baseBounds.size.y <= 0.001f ||
-                baseBounds.size.z <= 0.001f)
-            {
-                _bossDisplay.SetActive(false);
-                return;
-            }
-
-            float desiredScale = Mathf.Min(
-                1f,
-                Mathf.Min(
-                    bossMaxHeight / baseBounds.size.y,
-                    bossMaxWidth / baseBounds.size.x,
-                    bossMaxDepth / baseBounds.size.z));
-            if (desiredScale <= 0.0001f || !IsFinite(desiredScale))
+                !GateAssignmentRules.TryCalculateBossDesiredScale(
+                    baseBounds,
+                    bossMaxHeight,
+                    bossMaxWidth,
+                    bossMaxDepth,
+                    out float desiredScale))
             {
                 _bossDisplay.SetActive(false);
                 return;
             }
 
             Quaternion outwardRotation = Quaternion.LookRotation(frame.Outward, Vector3.up);
-            float minimumScale = Mathf.Min(desiredScale, Mathf.Max(0.02f, minimumBossScale));
-            for (int scaleStep = 0; scaleStep < 14; scaleStep++)
+            float minimumScale = GateAssignmentRules.CalculateMinimumBossScale(desiredScale, minimumBossScale);
+            for (int scaleStep = 0; scaleStep < GateAssignmentRules.BossScaleStepCount; scaleStep++)
             {
-                float scale = scaleStep == 13
-                    ? minimumScale
-                    : Mathf.Max(minimumScale, desiredScale * Mathf.Pow(0.82f, scaleStep));
+                float scale = GateAssignmentRules.CalculateBossScaleStep(
+                    desiredScale,
+                    minimumScale,
+                    scaleStep);
                 _bossDisplay.transform.localScale = Vector3.one * scale;
                 _bossDisplay.transform.localRotation = outwardRotation;
                 _bossDisplay.transform.localPosition = Vector3.zero;
@@ -731,37 +709,35 @@ namespace Civilization.World
                     continue;
                 }
 
-                Vector3 extents = originBounds.extents;
-                float halfAlong = Mathf.Abs(frame.Along.x) * extents.x +
-                                  Mathf.Abs(frame.Along.z) * extents.z;
-                float halfDepth = Mathf.Abs(frame.Outward.x) * extents.x +
-                                  Mathf.Abs(frame.Outward.z) * extents.z;
-
-                for (int depthIndex = 0; depthIndex < ExtraOffsets.Length; depthIndex++)
+                for (int depthIndex = 0; depthIndex < GateAssignmentRules.ExtraOffsetCount; depthIndex++)
                 {
-                    float inwardDistance = halfDepth + bossClearance + ExtraOffsets[depthIndex];
-                    for (int lateralIndex = 0; lateralIndex < ExtraOffsets.Length; lateralIndex++)
+                    for (int lateralIndex = 0; lateralIndex < GateAssignmentRules.ExtraOffsetCount; lateralIndex++)
                     {
-                        float lateralDistance = corridorHalfWidth + halfAlong +
-                                                bossClearance + ExtraOffsets[lateralIndex];
                         for (int sideIndex = 0; sideIndex < 2; sideIndex++)
                         {
-                            float side = sideIndex == 0 ? 1f : -1f;
-                            Vector3 targetCenter = frame.Midpoint +
-                                                   frame.Along * (side * lateralDistance) -
-                                                   frame.Outward * inwardDistance;
-                            targetCenter.y = frame.Midpoint.y;
-                            Vector3 position = targetCenter - new Vector3(
-                                originBounds.center.x,
-                                0f,
-                                originBounds.center.z);
+                            if (!GateAssignmentRules.TryCalculateBossPlacementPosition(
+                                    frame,
+                                    originBounds,
+                                    corridorHalfWidth,
+                                    bossClearance,
+                                    depthIndex,
+                                    lateralIndex,
+                                    sideIndex,
+                                    out Vector3 position))
+                            {
+                                continue;
+                            }
+
                             _bossDisplay.transform.localPosition = position;
                             if (!TryCalculateBossBounds(out Bounds candidateBounds))
                             {
                                 continue;
                             }
 
-                            position.y += frame.Midpoint.y - candidateBounds.min.y;
+                            position = GateAssignmentRules.AlignBossToGateGround(
+                                position,
+                                frame.Midpoint.y,
+                                candidateBounds.min.y);
                             _bossDisplay.transform.localPosition = position;
                             if (!TryCalculateBossBounds(out candidateBounds))
                             {
@@ -796,17 +772,9 @@ namespace Civilization.World
             float corridorHalfWidth,
             HexCoord innerHex)
         {
-            return KeepsPassageClear(bounds, frame, corridorHalfWidth) &&
+            return GateAssignmentRules.KeepsPassageClear(bounds, frame, corridorHalfWidth) &&
                    IsInsideHex(bounds, innerHex) &&
                    !OverlapsObstacle(bounds);
-        }
-
-        private bool KeepsPassageClear(Bounds bounds, GateFrame frame, float corridorHalfWidth)
-        {
-            float lateralCenter = Vector3.Dot(bounds.center - frame.Midpoint, frame.Along);
-            float halfAlong = Mathf.Abs(frame.Along.x) * bounds.extents.x +
-                              Mathf.Abs(frame.Along.z) * bounds.extents.z;
-            return Mathf.Abs(lateralCenter) - halfAlong >= corridorHalfWidth - 0.001f;
         }
 
         private bool IsInsideHex(Bounds bounds, HexCoord innerHex)
@@ -862,10 +830,7 @@ namespace Civilization.World
             while (current != null)
             {
                 if (current.GetComponent<HomeBuilding>() != null ||
-                    current.name == "Home" ||
-                    current.name == "NPC House" ||
-                    current.name == "Stable" ||
-                    current.name == "Stable Barn")
+                    GateAssignmentRules.IsBuildingName(current.name))
                 {
                     return true;
                 }
@@ -897,25 +862,22 @@ namespace Civilization.World
                     continue;
                 }
 
-                Bounds rendererBounds = renderer.bounds;
-                Vector3 min = rendererBounds.min;
-                Vector3 max = rendererBounds.max;
-                for (int cornerIndex = 0; cornerIndex < 8; cornerIndex++)
+                if (!GateAssignmentRules.TryTransformBounds(
+                        postTransform.worldToLocalMatrix,
+                        renderer.bounds,
+                        out Bounds localRendererBounds))
                 {
-                    Vector3 corner = new(
-                        (cornerIndex & 1) == 0 ? min.x : max.x,
-                        (cornerIndex & 2) == 0 ? min.y : max.y,
-                        (cornerIndex & 4) == 0 ? min.z : max.z);
-                    Vector3 localCorner = postTransform.InverseTransformPoint(corner);
-                    if (!hasBounds)
-                    {
-                        localBounds = new Bounds(localCorner, Vector3.zero);
-                        hasBounds = true;
-                    }
-                    else
-                    {
-                        localBounds.Encapsulate(localCorner);
-                    }
+                    continue;
+                }
+
+                if (!hasBounds)
+                {
+                    localBounds = localRendererBounds;
+                    hasBounds = true;
+                }
+                else
+                {
+                    localBounds.Encapsulate(localRendererBounds);
                 }
             }
 
@@ -932,29 +894,10 @@ namespace Civilization.World
             }
 
             Transform postTransform = _bossDisplay.transform;
-            Bounds localBounds = _bossDisplayLocalBounds;
-            Vector3 localMin = localBounds.min;
-            Vector3 localMax = localBounds.max;
-            bool hasBounds = false;
-            for (int cornerIndex = 0; cornerIndex < 8; cornerIndex++)
-            {
-                Vector3 corner = new(
-                    (cornerIndex & 1) == 0 ? localMin.x : localMax.x,
-                    (cornerIndex & 2) == 0 ? localMin.y : localMax.y,
-                    (cornerIndex & 4) == 0 ? localMin.z : localMax.z);
-                Vector3 worldCorner = postTransform.TransformPoint(corner);
-                if (!hasBounds)
-                {
-                    bounds = new Bounds(worldCorner, Vector3.zero);
-                    hasBounds = true;
-                }
-                else
-                {
-                    bounds.Encapsulate(worldCorner);
-                }
-            }
-
-            return hasBounds;
+            return GateAssignmentRules.TryTransformBounds(
+                postTransform.localToWorldMatrix,
+                _bossDisplayLocalBounds,
+                out bounds);
         }
 
         private void CancelBossFight()
@@ -1007,11 +950,12 @@ namespace Civilization.World
 
         private bool HasFrameChanged(GateFrame frame)
         {
-            return !_hasRememberedFrame ||
-                   _rememberedMidpoint != frame.Midpoint ||
-                   _rememberedAlong != frame.Along ||
-                   _rememberedOutward != frame.Outward ||
-                   !Mathf.Approximately(_rememberedClearWidth, frame.ClearWidth);
+            var remembered = new GateFrame(
+                _rememberedMidpoint,
+                _rememberedAlong,
+                _rememberedOutward,
+                _rememberedClearWidth);
+            return GateAssignmentRules.HasFrameChanged(_hasRememberedFrame, remembered, frame);
         }
 
         private void RememberFrame(GateFrame frame)
@@ -1267,16 +1211,5 @@ namespace Civilization.World
             ClosePanel();
         }
 
-        private static float FlatDistanceSquared(Vector3 first, Vector3 second)
-        {
-            float dx = first.x - second.x;
-            float dz = first.z - second.z;
-            return dx * dx + dz * dz;
-        }
-
-        private static bool IsFinite(float value)
-        {
-            return !float.IsNaN(value) && !float.IsInfinity(value);
-        }
     }
 }

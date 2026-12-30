@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Text;
 using Civilization.Core;
+using Civilization.Economy;
 
 namespace Civilization.Player
 {
@@ -46,6 +47,7 @@ namespace Civilization.Player
                 _orderedDefinitions.Add(itemInfo);
             }
 
+            var stackTotals = new Dictionary<string, int>();
             foreach (InventoryStack stack in _stacks)
             {
                 if (stack == null ||
@@ -55,6 +57,15 @@ namespace Civilization.Player
                 {
                     throw new ArgumentException("The saved inventory contains an invalid item stack.", nameof(stacks));
                 }
+
+                stackTotals.TryGetValue(stack.ItemId, out int currentTotal);
+                long combinedTotal = (long)currentTotal + stack.Amount;
+                if (combinedTotal > itemInfo.StackLimit)
+                {
+                    throw new ArgumentException("The saved inventory contains an invalid item stack.", nameof(stacks));
+                }
+
+                stackTotals[stack.ItemId] = (int)combinedTotal;
             }
         }
 
@@ -125,42 +136,15 @@ namespace Civilization.Player
         /// </summary>
         public bool Spend(IReadOnlyDictionary<string, int> cost)
         {
-            if (cost == null)
+            if (!InventoryCostRules.ValidateAndCanAfford(
+                    cost,
+                    itemId => ValidateItemId(itemId),
+                    GetAmount))
             {
-                throw new ArgumentNullException(nameof(cost));
+                return false;
             }
 
-            foreach (KeyValuePair<string, int> entry in cost)
-            {
-                ValidateItemId(entry.Key);
-                if (entry.Value < 0)
-                {
-                    throw new ArgumentOutOfRangeException(nameof(cost), "Costs cannot be negative.");
-                }
-
-                if (GetAmount(entry.Key) < entry.Value)
-                {
-                    return false;
-                }
-            }
-
-            foreach (KeyValuePair<string, int> entry in cost)
-            {
-                int remaining = entry.Value;
-                for (int i = 0; i < _stacks.Count && remaining > 0; i++)
-                {
-                    InventoryStack stack = _stacks[i];
-                    if (stack.ItemId != entry.Key)
-                    {
-                        continue;
-                    }
-
-                    int spent = Math.Min(stack.Amount, remaining);
-                    stack.Amount -= spent;
-                    remaining -= spent;
-                }
-            }
-
+            InventoryCostRules.DeductFromStacks(_stacks, cost);
             return true;
         }
 

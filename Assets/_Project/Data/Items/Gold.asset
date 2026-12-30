@@ -11,7 +11,7 @@ MonoBehaviour:
   m_EditorHideFlags: 0
   m_Script: {fileID: 11500000, guid: 89cddea0d95cb27489c23c5fcc88f903, type: 3}
   m_Name: Gold
-  m_EditorClassIdentifier: Assembly-CSharp::Civilization.Core.ItemDefinition
+  m_EditorClassIdentifier: Project.Core::Civilization.Core.ItemDefinition
   id: gold
   displayName: Gold
   category: 1

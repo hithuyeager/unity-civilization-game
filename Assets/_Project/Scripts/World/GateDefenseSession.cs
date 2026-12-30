@@ -104,6 +104,9 @@ namespace Civilization.World
             public bool IsDown;
         }
 
+        private const float MinimumMaxHp = 0.01f;
+        private const float MinimumDownSeconds = 0.01f;
+
         private readonly Dictionary<DefenderHandle, DefenderRecord> _records = new();
         private readonly float _healFractionPerSecond;
         private readonly float _healDelaySeconds;
@@ -116,10 +119,25 @@ namespace Civilization.World
             float guardDownSeconds,
             float bossDownSeconds)
         {
-            _healFractionPerSecond = Mathf.Max(0f, healFractionPerSecond);
-            _healDelaySeconds = Mathf.Max(0f, healDelaySeconds);
-            _guardDownSeconds = Mathf.Max(0.01f, guardDownSeconds);
-            _bossDownSeconds = Mathf.Max(0.01f, bossDownSeconds);
+            _healFractionPerSecond = ResolveNonNegative(healFractionPerSecond);
+            _healDelaySeconds = ResolveNonNegative(healDelaySeconds);
+            _guardDownSeconds = ResolveMinimum(guardDownSeconds, MinimumDownSeconds);
+            _bossDownSeconds = ResolveMinimum(bossDownSeconds, MinimumDownSeconds);
+        }
+
+        private static bool IsFinite(float value)
+        {
+            return !float.IsNaN(value) && !float.IsInfinity(value);
+        }
+
+        private static float ResolveNonNegative(float value)
+        {
+            return IsFinite(value) ? Mathf.Max(0f, value) : 0f;
+        }
+
+        private static float ResolveMinimum(float value, float minimum)
+        {
+            return IsFinite(value) ? Mathf.Max(minimum, value) : minimum;
         }
 
         public IEnumerable<DefenderHandle> Handles => _records.Keys;
@@ -133,7 +151,7 @@ namespace Civilization.World
         {
             if (!_records.TryGetValue(handle, out DefenderRecord record))
             {
-                float resolvedMaxHp = Mathf.Max(0.01f, maxHp);
+                float resolvedMaxHp = ResolveMinimum(maxHp, MinimumMaxHp);
                 _records.Add(handle, new DefenderRecord
                 {
                     CurrentHp = resolvedMaxHp,
@@ -152,7 +170,7 @@ namespace Civilization.World
                 return;
             }
 
-            float resolvedMaxHp = Mathf.Max(0.01f, maxHp);
+            float resolvedMaxHp = ResolveMinimum(maxHp, MinimumMaxHp);
             if (Mathf.Approximately(record.MaxHp, resolvedMaxHp))
             {
                 return;
