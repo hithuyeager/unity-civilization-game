@@ -1,4 +1,5 @@
 using Civilization.Building;
+using Civilization.Monsters;
 using Civilization.Player;
 using Civilization.World;
 using System;
@@ -14,10 +15,21 @@ namespace Civilization.Clan
     {
         public const float NpcScale = 0.8f;
         private const float NpcCenterOffsetFromHouse = -0.45f;
+        private const float GuardPostEpsilonSqr = 0.000001f;
+
+        [Header("Gate guard behaviour")]
+        [SerializeField, Min(0f)] private float guardDetectionRange = 10f;
+        [SerializeField, Min(0f)] private float guardLeashRange = 15f;
+        [SerializeField, Min(0f)] private float guardAttackRange = 2f;
+        [SerializeField, Min(0f)] private float guardAttackDamage = 10f;
+        [SerializeField, Min(0.01f)] private float guardAttackInterval = 1.5f;
+        [SerializeField, Min(0f)] private float guardMoveSpeed = 2.5f;
 
         private readonly List<NpcData> _npcs = new();
         private readonly List<GameObject> _npcObjects = new();
         private readonly Dictionary<string, GuardColliderState> _guardColliderStates =
+            new(StringComparer.Ordinal);
+        private readonly Dictionary<string, GuardState> _guardStates =
             new(StringComparer.Ordinal);
 
         private sealed class GuardColliderState
@@ -25,6 +37,23 @@ namespace Civilization.Clan
             public Collider[] Colliders;
             public bool[] EnabledStates;
         }
+
+        private sealed class GuardState
+        {
+            public NpcData Npc;
+            public GameObject NpcObject;
+            public Vector3 PostPosition;
+            public Quaternion PostRotation;
+            public WildMonster Target;
+            public bool ReturningToPost;
+            public float AttackCooldownRemaining;
+        }
+
+        private static readonly float[] GuardReturnAngles =
+        {
+            45f, -45f, 90f, -90f, 135f, -135f, 180f
+        };
+
         private int _nextNpcId = 1;
         private LandPurchaseManager _landPurchaseManager;
         private BuildManager _buildManager;
@@ -78,6 +107,319 @@ namespace Civilization.Clan
             {
                 _playerInventory = gatherer.Inventory;
             }
+        }
+
+        private void Update()
+        {
+            if (_guardStates.Count == 0)
+            {
+                return;
+            }
+
+            float deltaTime = Time.deltaTime;
+            if (deltaTime <= 0f)
+            {
+                return;
+            }
+
+            WildMonster[] monsters = FindObjectsByType<WildMonster>(FindObjectsInactive.Exclude);
+            foreach (GuardState guard in _guardStates.Values)
+            {
+                UpdateGuard(guard, monsters, deltaTime);
+            }
+        }
+
+        private void UpdateGuard(GuardState guard, WildMonster[] monsters, float deltaTime)
+        {
+            if (guard == null || guard.Npc == null || guard.NpcObject == null)
+            {
+                return;
+            }
+
+            if (guard.AttackCooldownRemaining > 0f)
+            {
+                guard.AttackCooldownRemaining = Mathf.Max(0f, guard.AttackCooldownRemaining - deltaTime);
+            }
+
+            Vector3 currentPosition = guard.NpcObject.transform.position;
+            currentPosition.y = guard.PostPosition.y;
+
+            WildMonster target = guard.Target;
+            if (target != null)
+            {
+                if (!IsLivingDog(target) ||
+                    IsBeyondLeash(guard, target.transform.position) ||
+                    IsPathBlocked(currentPosition, target.transform.position))
+                {
+                    BeginGuardReturn(guard);
+                }
+                else
+                {
+                    UpdateGuardChase(guard, currentPosition, target, deltaTime);
+                    guard.Npc.Position = guard.NpcObject.transform.position;
+                    return;
+                }
+            }
+
+            if (guard.ReturningToPost)
+            {
+                UpdateGuardReturn(guard, currentPosition, deltaTime);
+                guard.Npc.Position = guard.NpcObject.transform.position;
+                return;
+            }
+
+            SnapGuardToPost(guard);
+            WildMonster spotted = FindDogTarget(guard, monsters);
+            if (spotted != null)
+            {
+                guard.Target = spotted;
+                guard.ReturningToPost = false;
+                guard.AttackCooldownRemaining = 0f;
+            }
+        }
+
+        private void UpdateGuardChase(
+            GuardState guard,
+            Vector3 currentPosition,
+            WildMonster target,
+            float deltaTime)
+        {
+            Vector3 targetPosition = target.transform.position;
+            FacePosition(guard.NpcObject, currentPosition, targetPosition);
+            float distance = FlatDistance(currentPosition, targetPosition);
+            if (distance <= guardAttackRange)
+            {
+                if (guard.AttackCooldownRemaining <= 0f && guardAttackDamage > 0f)
+                {
+                    target.TakeDamage(guardAttackDamage);
+                    guard.AttackCooldownRemaining = guardAttackInterval;
+                    Debug.Log(
+                        $"Gate guard attacked {target.Data.Species} for {guardAttackDamage} damage.",
+                        guard.NpcObject);
+                    if (!IsLivingDog(target))
+                    {
+                        BeginGuardReturn(guard);
+                    }
+                }
+
+                return;
+            }
+
+            float step = guardMoveSpeed * deltaTime;
+            if (step <= 0f)
+            {
+                return;
+            }
+
+            Vector3 desired = Vector3.MoveTowards(currentPosition, targetPosition, step);
+            desired.y = guard.PostPosition.y;
+            desired = ClampToLeash(guard.PostPosition, desired);
+            if (!CanGuardOccupy(currentPosition, desired))
+            {
+                return;
+            }
+
+            guard.NpcObject.transform.position = desired;
+            FacePosition(guard.NpcObject, currentPosition, desired);
+        }
+
+        private void UpdateGuardReturn(GuardState guard, Vector3 currentPosition, float deltaTime)
+        {
+            Vector3 postPosition = guard.PostPosition;
+            if (FlatDistance(currentPosition, postPosition) <= 0.001f)
+            {
+                SnapGuardToPost(guard);
+                guard.ReturningToPost = false;
+                return;
+            }
+
+            float step = guardMoveSpeed * deltaTime;
+            if (step <= 0f)
+            {
+                return;
+            }
+
+            Vector3 nextPosition = MoveGuardTowardPost(guard, currentPosition, step);
+            if ((nextPosition - currentPosition).sqrMagnitude <= 0.0000001f)
+            {
+                return;
+            }
+
+            guard.NpcObject.transform.position = nextPosition;
+            FacePosition(guard.NpcObject, currentPosition, nextPosition);
+            if (FlatDistance(nextPosition, postPosition) <= 0.001f)
+            {
+                SnapGuardToPost(guard);
+                guard.ReturningToPost = false;
+            }
+        }
+
+        private Vector3 MoveGuardTowardPost(GuardState guard, Vector3 currentPosition, float step)
+        {
+            Vector3 postPosition = guard.PostPosition;
+            Vector3 direction = postPosition - currentPosition;
+            direction.y = 0f;
+            float distance = direction.magnitude;
+            if (distance <= 0.0001f)
+            {
+                return currentPosition;
+            }
+
+            float stepLength = Mathf.Min(step, distance);
+            Vector3 unit = direction / distance;
+            Vector3 desired = currentPosition + unit * stepLength;
+            desired.y = postPosition.y;
+            desired = ClampToLeash(postPosition, desired);
+            if (CanGuardOccupy(currentPosition, desired))
+            {
+                return desired;
+            }
+
+            for (int i = 0; i < GuardReturnAngles.Length; i++)
+            {
+                Vector3 rotated = Quaternion.Euler(0f, GuardReturnAngles[i], 0f) * unit;
+                Vector3 candidate = currentPosition + rotated * stepLength;
+                candidate.y = postPosition.y;
+                candidate = ClampToLeash(postPosition, candidate);
+                if (CanGuardOccupy(currentPosition, candidate))
+                {
+                    return candidate;
+                }
+            }
+
+            return currentPosition;
+        }
+
+        private WildMonster FindDogTarget(GuardState guard, WildMonster[] monsters)
+        {
+            if (monsters == null)
+            {
+                return null;
+            }
+
+            Vector3 postPosition = guard.PostPosition;
+            float maxDistanceSq = guardDetectionRange * guardDetectionRange;
+            WildMonster bestTarget = null;
+            float bestDistanceSq = float.PositiveInfinity;
+            for (int i = 0; i < monsters.Length; i++)
+            {
+                WildMonster monster = monsters[i];
+                if (!IsLivingDog(monster))
+                {
+                    continue;
+                }
+
+                Vector3 dogPosition = monster.transform.position;
+                float deltaX = dogPosition.x - postPosition.x;
+                float deltaZ = dogPosition.z - postPosition.z;
+                float distanceSq = deltaX * deltaX + deltaZ * deltaZ;
+                if (distanceSq > maxDistanceSq || distanceSq >= bestDistanceSq)
+                {
+                    continue;
+                }
+
+                if (IsPathBlocked(postPosition, dogPosition))
+                {
+                    continue;
+                }
+
+                bestTarget = monster;
+                bestDistanceSq = distanceSq;
+            }
+
+            return bestTarget;
+        }
+
+        private bool IsLivingDog(WildMonster monster)
+        {
+            return monster != null &&
+                   monster.Data != null &&
+                   monster.Data.Species == MonsterSpecies.Dog &&
+                   !monster.IsCaptured &&
+                   !monster.IsDead;
+        }
+
+        private bool IsBeyondLeash(GuardState guard, Vector3 position)
+        {
+            return FlatDistance(guard.PostPosition, position) > guardLeashRange;
+        }
+
+        private bool IsPathBlocked(Vector3 from, Vector3 to)
+        {
+            if (_landPurchaseManager == null)
+            {
+                return false;
+            }
+
+            Vector3 start = from;
+            Vector3 end = to;
+            end.y = start.y;
+            return _landPurchaseManager.IsMonsterBlockedByPerimeter(start, end);
+        }
+
+        private bool CanGuardOccupy(Vector3 from, Vector3 to)
+        {
+            if (_landPurchaseManager != null && _landPurchaseManager.TryGetOwnedHexAt(to, out _))
+            {
+                return false;
+            }
+
+            return !IsPathBlocked(from, to);
+        }
+
+        private Vector3 ClampToLeash(Vector3 postPosition, Vector3 position)
+        {
+            Vector3 offset = position - postPosition;
+            offset.y = 0f;
+            float distanceSq = offset.sqrMagnitude;
+            float maxDistanceSq = guardLeashRange * guardLeashRange;
+            if (distanceSq <= maxDistanceSq || distanceSq <= 0.000001f)
+            {
+                position.y = postPosition.y;
+                return position;
+            }
+
+            float scale = guardLeashRange / Mathf.Sqrt(distanceSq);
+            Vector3 clamped = postPosition + offset * scale;
+            clamped.y = postPosition.y;
+            return clamped;
+        }
+
+        private void SnapGuardToPost(GuardState guard)
+        {
+            guard.NpcObject.transform.SetPositionAndRotation(guard.PostPosition, guard.PostRotation);
+            guard.Npc.Position = guard.PostPosition;
+        }
+
+        private static void FacePosition(GameObject npcObject, Vector3 from, Vector3 to)
+        {
+            Vector3 look = to - from;
+            look.y = 0f;
+            if (look.sqrMagnitude > 0.0001f)
+            {
+                npcObject.transform.rotation = Quaternion.LookRotation(look, Vector3.up);
+            }
+        }
+
+        private static void BeginGuardReturn(GuardState guard)
+        {
+            guard.Target = null;
+            guard.AttackCooldownRemaining = 0f;
+            guard.ReturningToPost = true;
+        }
+
+        private static void CancelGuardState(GuardState guard)
+        {
+            guard.Target = null;
+            guard.AttackCooldownRemaining = 0f;
+            guard.ReturningToPost = false;
+        }
+
+        private static float FlatDistance(Vector3 first, Vector3 second)
+        {
+            float deltaX = first.x - second.x;
+            float deltaZ = first.z - second.z;
+            return Mathf.Sqrt(deltaX * deltaX + deltaZ * deltaZ);
         }
 
         /// <summary>
@@ -220,6 +562,32 @@ namespace Civilization.Clan
                 });
             }
 
+            if (_guardStates.TryGetValue(stableId, out GuardState guardState))
+            {
+                guardState.Npc = npc;
+                guardState.NpcObject = npcObject;
+                bool postChanged = (guardState.PostPosition - position).sqrMagnitude > GuardPostEpsilonSqr ||
+                                   Quaternion.Angle(guardState.PostRotation, rotation) > 0.01f;
+                if (postChanged)
+                {
+                    guardState.PostPosition = position;
+                    guardState.PostRotation = rotation;
+                    CancelGuardState(guardState);
+                    npcObject.transform.SetPositionAndRotation(position, rotation);
+                    npc.Position = position;
+                }
+
+                npc.CurrentJob = "Guarding Gate";
+                return true;
+            }
+
+            _guardStates.Add(stableId, new GuardState
+            {
+                Npc = npc,
+                NpcObject = npcObject,
+                PostPosition = position,
+                PostRotation = rotation
+            });
             npcObject.transform.SetPositionAndRotation(position, rotation);
             npc.Position = position;
             npc.CurrentJob = "Guarding Gate";
@@ -234,6 +602,12 @@ namespace Civilization.Clan
             if (!TryGetMale(stableId, out NpcData npc, out GameObject npcObject))
             {
                 return false;
+            }
+
+            if (_guardStates.TryGetValue(stableId, out GuardState guardState))
+            {
+                CancelGuardState(guardState);
+                _guardStates.Remove(stableId);
             }
 
             if (_guardColliderStates.TryGetValue(stableId, out GuardColliderState colliderState))
@@ -273,6 +647,7 @@ namespace Civilization.Clan
             _npcObjects.Clear();
             _npcs.Clear();
             _guardColliderStates.Clear();
+            _guardStates.Clear();
             _nextNpcId = 1;
             NpcsUnlocked = false;
         }
