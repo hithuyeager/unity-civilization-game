@@ -81,6 +81,7 @@ Transform:
   m_ConstrainProportionsScale: 0
   m_Children:
   - {fileID: 34703491348769858}
+  - {fileID: 9017384229793550201}
   m_Father: {fileID: 0}
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
 --- !u!33 &1424737151295494044
@@ -254,4 +255,49 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: a233fcfe97449634e8ac81c6a38546b1, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Project.Gameplay::Civilization.Net.NetPlayerMover
+  ShowTopMostFoldoutHeaderGroup: 1
+--- !u!1 &8759778273517292120
+GameObject:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  serializedVersion: 6
+  m_Component:
+  - component: {fileID: 9017384229793550201}
+  - component: {fileID: 3655826162292521603}
+  m_Layer: 0
+  m_Name: NetPlayerAttacker
+  m_TagString: Untagged
+  m_Icon: {fileID: 0}
+  m_NavMeshLayer: 0
+  m_StaticEditorFlags: 0
+  m_IsActive: 1
+--- !u!4 &9017384229793550201
+Transform:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 8759778273517292120}
+  serializedVersion: 2
+  m_LocalRotation: {x: -0, y: -0, z: -0, w: 1}
+  m_LocalPosition: {x: 0, y: 0, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_ConstrainProportionsScale: 0
+  m_Children: []
+  m_Father: {fileID: 5634736481141554203}
+  m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
+--- !u!114 &3655826162292521603
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 8759778273517292120}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 02a17a666099c024aa953965a70cceee, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Project.Gameplay::Civilization.Net.NetPlayerAttacker
   ShowTopMostFoldoutHeaderGroup: 1
