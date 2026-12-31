@@ -26,6 +26,7 @@ namespace Civilization.Net
         private const float CastJumpTolerance = 0.08f;
         private const float WildCaptureRange = 4f;
         private const float CaptureMessageSeconds = 3f;
+        private const float ClanMessageSeconds = 4f;
 
         private readonly NetworkList<int> _capturedSpecies = new NetworkList<int>(
             default,
@@ -34,6 +35,8 @@ namespace Civilization.Net
 
         private string _captureMessage;
         private float _captureMessageUntil;
+        private string _clanMessage;
+        private float _clanMessageUntil;
 
         private readonly NetworkVariable<float> _health = new NetworkVariable<float>(
             NetCombatRules.MaxHealth,
@@ -56,6 +59,7 @@ namespace Civilization.Net
         private Vector3 _initialPosition;
         private bool _hasInitialPosition;
         private NetResourceGatherer _resourceGatherer;
+        private NetLandPlayer _landPlayer;
         private bool _isTeleportCasting;
         private float _teleportCastEndTime;
         private Vector3 _teleportCastAnchor;
@@ -107,9 +111,16 @@ namespace Civilization.Net
         public bool IsAlive => _health.Value > 0f;
         public bool IsRespawnProtected => Time.time < _respawnProtectedUntil;
 
+        public void ShowClanMessage(string message)
+        {
+            _clanMessage = message;
+            _clanMessageUntil = Time.time + ClanMessageSeconds;
+        }
+
         public override void OnNetworkSpawn()
         {
             _resourceGatherer = GetComponent<NetResourceGatherer>();
+            _landPlayer = GetComponent<NetLandPlayer>();
 
             if (!IsServer)
             {
@@ -751,8 +762,9 @@ namespace Civilization.Net
             float y = 20f;
             bool showCast = _teleportCastRemaining.Value > 0f;
             bool showMessage = !string.IsNullOrEmpty(_captureMessage) && Time.time < _captureMessageUntil;
-            float height = 24f + 66f + (showCast ? 22f : 0f) + (showMessage ? 22f : 0f) +
-                           resourceCount * rowHeight + 8f;
+            bool showClanMessage = !string.IsNullOrEmpty(_clanMessage) && Time.time < _clanMessageUntil;
+            float height = 24f + 88f + (showCast ? 22f : 0f) + (showMessage ? 22f : 0f) +
+                           (showClanMessage ? 22f : 0f) + resourceCount * rowHeight + 8f;
             GUI.Box(new Rect(x, y, width, height), "Player");
 
             float lineY = y + 24f;
@@ -763,6 +775,11 @@ namespace Civilization.Net
             GUI.Label(
                 new Rect(x + 10f, lineY, width - 20f, 22f),
                 $"Energy: {_energy.Value:0}/{MaxEnergy:0}");
+            lineY += 22f;
+            int clanLevel = _landPlayer != null ? _landPlayer.ClanLevel : 1;
+            GUI.Label(
+                new Rect(x + 10f, lineY, width - 20f, 22f),
+                $"Clan Level: {clanLevel}");
             lineY += 22f;
             GUI.Label(
                 new Rect(x + 10f, lineY, width - 20f, 22f),
@@ -780,6 +797,13 @@ namespace Civilization.Net
                 GUI.Label(
                     new Rect(x + 10f, lineY, width - 20f, 22f),
                     _captureMessage);
+                lineY += 22f;
+            }
+            if (showClanMessage)
+            {
+                GUI.Label(
+                    new Rect(x + 10f, lineY, width - 20f, 22f),
+                    _clanMessage);
                 lineY += 22f;
             }
 

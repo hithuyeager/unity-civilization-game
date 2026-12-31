@@ -828,8 +828,16 @@ namespace Civilization.Net
             return _ownership.TryGetValue(coord, out NetLandHexState state) ? state.OwnerId : (ulong?)null;
         }
 
-        private int CountOwnedBy(ulong ownerId)
+        /// <summary>
+        /// Gets the number of replicated hexes owned by the given player.
+        /// </summary>
+        public int CountOwnedBy(ulong ownerId)
         {
+            if (_ownedHexes == null)
+            {
+                return 0;
+            }
+
             int count = 0;
             for (int i = 0; i < _ownedHexes.Count; i++)
             {
@@ -840,6 +848,11 @@ namespace Civilization.Net
             }
 
             return count;
+        }
+
+        public int GetOwnedHexCount(ulong ownerId)
+        {
+            return CountOwnedBy(ownerId);
         }
 
         private int GetOrAssignColorIndex(ulong ownerId)
