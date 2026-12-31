@@ -160,9 +160,9 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 16941dba00d5ce54b9a8fbdd1f07e825, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Project.Gameplay::Civilization.Player.ThirdPersonLandMover
-  moveSpeed: 10
+  moveSpeed: 90
   mountedMoveSpeed: 12
-  sprintMultiplier: 1.45
+  sprintMultiplier: 1.5
   turnSpeed: 12
   gravity: -20
   jumpHeight: 1.6
@@ -317,7 +317,11 @@ MonoBehaviour:
   ShowTopMostFoldoutHeaderGroup: 1
   homeDefinition: {fileID: 11400000, guid: 2790551e42ed4f7a99f0ee3b51e9334c, type: 2}
   netHomePrefab: {fileID: 381706382187264583, guid: 39b36221362c2d5478d9c1fb9833e3a5, type: 3}
+  npcHouseDefinition: {fileID: 11400000, guid: 801ebe615f834cfaa2198d9132707dc8, type: 2}
+  netNpcHousePrefab: {fileID: 9121979598069776297, guid: 4644909770415e54eadd403b1957ca12, type: 3}
+  netStablePrefab: {fileID: 6649225653908344995, guid: 155ea84a6dddfff4bb446f48d5339411, type: 3}
   placementDistance: 3
+  stableWoodCost: 20
 --- !u!114 &8521763539881530725
 MonoBehaviour:
   m_ObjectHideFlags: 0

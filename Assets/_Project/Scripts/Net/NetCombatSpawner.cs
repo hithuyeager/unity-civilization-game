@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using Civilization.Monsters;
+using Civilization.World;
 using Unity.Netcode;
 using UnityEngine;
 
@@ -16,6 +17,8 @@ namespace Civilization.Net
     {
         private const int MaxSpawnAttempts = 128;
         private const string GroundObjectName = "Plane (1)";
+        private const float ForestSpawnInset = 0.7f;
+        private const float HorseSpawnRetrySeconds = 5f;
 
         private static readonly MonsterSpecies[] FallbackSpawnableSpecies =
         {
@@ -41,6 +44,23 @@ namespace Civilization.Net
         [SerializeField, Min(0f)] private float dogGiveUpRange = NetCombatRules.DogGiveUpRange;
         [SerializeField, Min(0f)] private float dogChaseSpeedMultiplier = NetCombatRules.DogChaseSpeedMultiplier;
         [SerializeField, Min(0f)] private float dogAttackCooldownSeconds = NetCombatRules.DogAttackCooldownSeconds;
+
+        [Header("Horses")]
+        [SerializeField, Min(0)] private int horseCount = 3;
+        [SerializeField, Min(0f)] private float horseRespawnDelaySeconds = 60f;
+
+        private readonly List<float> _pendingHorseRespawns = new List<float>();
+        private readonly List<NetWildMonster.WallSegment2D> _spawnWallSegments =
+            new List<NetWildMonster.WallSegment2D>();
+        private HexGridManager _gridManager;
+        private NetLandManager _landManager;
+        private Bounds _planeBounds;
+        private bool _hasPlaneBounds;
+        private float _minX;
+        private float _maxX;
+        private float _minZ;
+        private float _maxZ;
+        private bool _waitingForForestLogged;
 
         private readonly struct ResolvedMonster
         {
@@ -78,6 +98,21 @@ namespace Civilization.Net
             public float GiveUpRange { get; }
             public float ChaseSpeedMultiplier { get; }
             public float AttackCooldownSeconds { get; }
+        }
+
+        private void Update()
+        {
+            if (!IsServer || !IsSpawned || !enableSpawning)
+            {
+                return;
+            }
+
+            UpdateHorseRespawns();
+        }
+
+        public override void OnNetworkDespawn()
+        {
+            _pendingHorseRespawns.Clear();
         }
 
         public override void OnNetworkSpawn()
@@ -122,6 +157,13 @@ namespace Civilization.Net
                 return;
             }
 
+            _planeBounds = planeBounds;
+            _hasPlaneBounds = true;
+            _minX = minX;
+            _maxX = maxX;
+            _minZ = minZ;
+            _maxZ = maxZ;
+
             MonsterSpecies[] spawnableSpecies = BuildWildSpawnSpeciesTable();
             MonsterSpecies guaranteedFirstSpecies = spawnableSpecies[0];
             for (int i = 0; i < spawnableSpecies.Length; i++)
@@ -155,6 +197,20 @@ namespace Civilization.Net
                 ResolvedMonster config = ResolveMonster(species);
                 spawnPosition.y = planeBounds.max.y + NetCombatRules.GetHeightOffset(species);
                 SpawnMonster(config, spawnPosition, planeBounds);
+            }
+
+            _gridManager = FindAnyObjectByType<HexGridManager>();
+            if (_gridManager == null)
+            {
+                Debug.LogError("[NetCombatSpawner] Requires a HexGridManager to spawn horses in Forest.", this);
+                return;
+            }
+
+            _landManager = FindAnyObjectByType<NetLandManager>();
+            int initialHorses = ResolveHorsePopulationCount();
+            for (int i = 0; i < initialHorses; i++)
+            {
+                _pendingHorseRespawns.Add(Time.time);
             }
         }
 
@@ -333,7 +389,11 @@ namespace Civilization.Net
             return deltaX * deltaX + deltaZ * deltaZ;
         }
 
-        private void SpawnMonster(ResolvedMonster config, Vector3 position, Bounds planeBounds)
+        private NetWildMonster SpawnMonster(
+            ResolvedMonster config,
+            Vector3 position,
+            Bounds planeBounds,
+            bool isForestHorse = false)
         {
             GameObject monsterObject = Instantiate(netWildMonsterPrefab, position, Quaternion.identity);
             monsterObject.name = $"Net Wild {NetCombatRules.GetDisplayName(config.Species)}";
@@ -342,7 +402,7 @@ namespace Civilization.Net
             if (networkObject == null || monster == null)
             {
                 Destroy(monsterObject);
-                return;
+                return null;
             }
 
             monster.Configure(
@@ -357,7 +417,231 @@ namespace Civilization.Net
                 config.GiveUpRange,
                 config.ChaseSpeedMultiplier,
                 config.AttackCooldownSeconds);
+            if (isForestHorse)
+            {
+                monster.ConfigureHorseHabitat(_gridManager, _landManager);
+                monster.Lost += HandleHorseLost;
+            }
+
             networkObject.Spawn();
+            return monster;
+        }
+
+        private MonsterDefinition FindMonsterDefinition(MonsterSpecies species)
+        {
+            if (monsterDefinitions == null)
+            {
+                return null;
+            }
+
+            for (int i = 0; i < monsterDefinitions.Length; i++)
+            {
+                MonsterDefinition candidate = monsterDefinitions[i];
+                if (candidate != null && candidate.Species == species)
+                {
+                    return candidate;
+                }
+            }
+
+            return null;
+        }
+
+        private int ResolveHorsePopulationCount()
+        {
+            MonsterDefinition definition = FindMonsterDefinition(MonsterSpecies.Horse);
+            return definition != null
+                ? Mathf.Max(0, definition.PopulationCount)
+                : Mathf.Max(0, horseCount);
+        }
+
+        private float ResolveHorseRespawnDelay()
+        {
+            MonsterDefinition definition = FindMonsterDefinition(MonsterSpecies.Horse);
+            return definition != null
+                ? Mathf.Max(0f, definition.RespawnDelaySeconds)
+                : Mathf.Max(0f, horseRespawnDelaySeconds);
+        }
+
+        private void HandleHorseLost(NetWildMonster horse)
+        {
+            if (horse != null)
+            {
+                horse.Lost -= HandleHorseLost;
+            }
+
+            float delay = ResolveHorseRespawnDelay();
+            _pendingHorseRespawns.Add(Time.time + delay);
+            Debug.Log($"A wild horse was lost. Respawning in Forest in {delay:0.#} seconds.", this);
+        }
+
+        private void UpdateHorseRespawns()
+        {
+            for (int i = _pendingHorseRespawns.Count - 1; i >= 0; i--)
+            {
+                if (Time.time < _pendingHorseRespawns[i])
+                {
+                    continue;
+                }
+
+                if (SpawnHorseInForest() != null)
+                {
+                    _pendingHorseRespawns.RemoveAt(i);
+                }
+                else
+                {
+                    _pendingHorseRespawns[i] = Time.time + HorseSpawnRetrySeconds;
+                }
+            }
+        }
+
+        private NetWildMonster SpawnHorseInForest()
+        {
+            if (_gridManager == null || !_hasPlaneBounds)
+            {
+                return null;
+            }
+
+            if (!TryChooseForestPosition(out Vector3 spawnPosition))
+            {
+                if (!_waitingForForestLogged)
+                {
+                    _waitingForForestLogged = true;
+                    Debug.Log(
+                        "No open Forest position is available for a wild horse; retrying later.",
+                        this);
+                }
+
+                return null;
+            }
+
+            _waitingForForestLogged = false;
+            ResolvedMonster config = ResolveMonster(MonsterSpecies.Horse);
+            Vector3 position = spawnPosition;
+            position.y = _planeBounds.max.y + NetCombatRules.GetHeightOffset(MonsterSpecies.Horse);
+            return SpawnMonster(config, position, _planeBounds, true);
+        }
+
+        private bool TryChooseForestPosition(out Vector3 position)
+        {
+            position = default;
+            var forestTiles = new List<HexCoord>();
+            foreach (KeyValuePair<HexCoord, HexTileData> entry in _gridManager.Tiles)
+            {
+                if (entry.Value.Biome == BiomeType.Forest && !entry.Value.IsOwned)
+                {
+                    forestTiles.Add(entry.Key);
+                }
+            }
+
+            if (forestTiles.Count == 0)
+            {
+                return false;
+            }
+
+            NetPlayerCombat[] players = FindObjectsByType<NetPlayerCombat>(
+                FindObjectsInactive.Exclude,
+                FindObjectsSortMode.None);
+            Vector3 fallbackPlayerPosition = transform.position;
+            float minimumDistanceSquared =
+                minimumPlayerSpawnDistance * minimumPlayerSpawnDistance;
+            NetWildMonster.CollectActiveWallSegments(
+                _landManager,
+                _gridManager,
+                _spawnWallSegments);
+            bool hasFallback = false;
+            Vector3 fallback = default;
+            float safeRadius = _gridManager.HexRadius * ForestSpawnInset;
+            for (int attempt = 0; attempt < MaxSpawnAttempts; attempt++)
+            {
+                HexCoord coord = forestTiles[UnityEngine.Random.Range(0, forestTiles.Count)];
+                Vector3 center = _gridManager.HexToWorld(coord);
+                Vector2 offset = UnityEngine.Random.insideUnitCircle * safeRadius;
+                Vector3 candidate = new Vector3(
+                    Mathf.Clamp(center.x + offset.x, _minX, _maxX),
+                    _planeBounds.max.y,
+                    Mathf.Clamp(center.z + offset.y, _minZ, _maxZ));
+                if (!IsOpenForest(candidate) || IsEnclosedByPerimeter(candidate))
+                {
+                    continue;
+                }
+
+                fallback = candidate;
+                hasFallback = true;
+                if (IsFarEnoughFromPlayers(candidate, players, fallbackPlayerPosition, minimumDistanceSquared))
+                {
+                    position = candidate;
+                    return true;
+                }
+            }
+
+            if (hasFallback)
+            {
+                position = fallback;
+            }
+
+            return hasFallback;
+        }
+
+        private static bool IsFarEnoughFromPlayers(
+            Vector3 candidate,
+            NetPlayerCombat[] players,
+            Vector3 fallbackPlayerPosition,
+            float minimumDistanceSquared)
+        {
+            if (players == null || players.Length == 0)
+            {
+                return HorizontalDistanceSquared(candidate, fallbackPlayerPosition) >= minimumDistanceSquared;
+            }
+
+            for (int i = 0; i < players.Length; i++)
+            {
+                NetPlayerCombat player = players[i];
+                if (player == null || !player.IsSpawned)
+                {
+                    continue;
+                }
+
+                if (HorizontalDistanceSquared(candidate, player.transform.position) < minimumDistanceSquared)
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private bool IsOpenForest(Vector3 position)
+        {
+            return _gridManager != null &&
+                   _gridManager.Tiles.TryGetValue(_gridManager.WorldToHex(position), out HexTileData tile) &&
+                   tile.Biome == BiomeType.Forest &&
+                   !tile.IsOwned;
+        }
+
+        private bool IsEnclosedByPerimeter(Vector3 position)
+        {
+            if (_landManager == null)
+            {
+                return false;
+            }
+
+            Vector3 checkPoint = new Vector3(position.x, _planeBounds.max.y + 1f, position.z);
+            float escapeDistance =
+                Mathf.Max(_maxX - _minX, _maxZ - _minZ) + _gridManager.HexRadius;
+            for (int i = 0; i < 8; i++)
+            {
+                float angle = i * Mathf.PI * 0.25f;
+                Vector3 escapePoint = checkPoint + new Vector3(
+                    Mathf.Cos(angle) * escapeDistance,
+                    0f,
+                    Mathf.Sin(angle) * escapeDistance);
+                if (!NetWildMonster.IsPathBlockedByWalls(_spawnWallSegments, checkPoint, escapePoint))
+                {
+                    return false;
+                }
+            }
+
+            return true;
         }
     }
 }

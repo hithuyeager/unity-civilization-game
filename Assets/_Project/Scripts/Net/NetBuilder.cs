@@ -20,16 +20,43 @@ namespace Civilization.Net
         private const float OverlapTolerance = 0.001f;
         private const float NpcHousePromptRange = 3.5f;
         private const float HouseMatchToleranceSqr = 0.0001f;
+        private const int StableWoodCostFallback = 20;
+        private const float StableVerticalOffset = 1.25f;
+        private static readonly Vector3 StableVisualSize = new Vector3(4f, 2.5f, 3f);
 
         [SerializeField] private BuildingDefinition homeDefinition;
         [SerializeField] private GameObject netHomePrefab;
         [SerializeField] private BuildingDefinition npcHouseDefinition;
         [SerializeField] private GameObject netNpcHousePrefab;
+        [SerializeField] private GameObject netStablePrefab;
         [SerializeField, Min(0.5f)] private float placementDistance = 3f;
+        [SerializeField, Min(0)] private int stableWoodCost = StableWoodCostFallback;
 
         private static ServerRegistry s_serverRegistry;
 
+        private readonly NetworkVariable<bool> _hasStable = new NetworkVariable<bool>(
+            false,
+            NetworkVariableReadPermission.Everyone,
+            NetworkVariableWritePermission.Server);
+
+        private readonly NetworkVariable<int> _ownedHorseCount = new NetworkVariable<int>(
+            0,
+            NetworkVariableReadPermission.Everyone,
+            NetworkVariableWritePermission.Server);
+
+        private readonly NetworkVariable<ulong> _stableNetworkObjectId = new NetworkVariable<ulong>(
+            0UL,
+            NetworkVariableReadPermission.Everyone,
+            NetworkVariableWritePermission.Server);
+
         private bool _hasHome;
+        private Transform _stableVisualTransform;
+        private ulong _renderedStableId;
+        private int _renderedHorseCount = -1;
+        private GameObject _stableHorsesRoot;
+
+        public bool HasStable => _hasStable.Value;
+        public int OwnedHorseCount => _ownedHorseCount.Value;
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         private static void ResetServerRegistry()
@@ -43,7 +70,14 @@ namespace Civilization.Net
 
         private void Update()
         {
-            if (!IsSpawned || !IsOwner)
+            if (!IsSpawned)
+            {
+                return;
+            }
+
+            UpdateStableVisuals();
+
+            if (!IsOwner)
             {
                 return;
             }
@@ -68,6 +102,11 @@ namespace Civilization.Net
             {
                 CycleNpcHouseGatherRpc();
             }
+
+            if (keyboard.gKey.wasPressedThisFrame)
+            {
+                PlaceStableRpc();
+            }
         }
 
         public override void OnNetworkSpawn()
@@ -79,6 +118,44 @@ namespace Civilization.Net
 
             ServerRegistry registry = EnsureServerRegistry();
             _hasHome = registry.PlacedHomeOwners.Contains(OwnerClientId);
+        }
+
+        /// <summary>
+        /// Server-only horse limit copied from BuildManager: male NPCs owned by this player plus one.
+        /// </summary>
+        public int ServerGetHorseLimit()
+        {
+            int maleCount = 0;
+            NetNpc[] npcs = FindObjectsByType<NetNpc>(
+                FindObjectsInactive.Exclude,
+                FindObjectsSortMode.None);
+            for (int i = 0; i < npcs.Length; i++)
+            {
+                NetNpc npc = npcs[i];
+                if (npc == null || !npc.IsSpawned ||
+                    npc.OwnerId.Value != OwnerClientId ||
+                    npc.IsFemale.Value)
+                {
+                    continue;
+                }
+
+                maleCount++;
+            }
+
+            return maleCount + 1;
+        }
+
+        /// <summary>
+        /// Server-only: increments the replicated owned horse count after a successful capture.
+        /// </summary>
+        public void ServerIncrementOwnedHorses()
+        {
+            if (!IsServer || !IsSpawned)
+            {
+                return;
+            }
+
+            _ownedHorseCount.Value++;
         }
 
         [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
@@ -331,6 +408,120 @@ namespace Civilization.Net
         }
 
         [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
+        private void PlaceStableRpc()
+        {
+            if (!IsServer || !IsSpawned)
+            {
+                return;
+            }
+
+            ServerRegistry registry = EnsureServerRegistry();
+
+            if (!registry.PlacedHomeOwners.Contains(OwnerClientId))
+            {
+                RejectPlacement("A main Home is required before placing a Stable.");
+                return;
+            }
+
+            if (_hasStable.Value)
+            {
+                RejectPlacement("Only one Stable is allowed per player.");
+                return;
+            }
+
+            if (netStablePrefab == null)
+            {
+                RejectPlacement("the server's NetStable prefab is missing.", true);
+                return;
+            }
+
+            NetResourceGatherer gatherer = GetComponent<NetResourceGatherer>();
+            if (gatherer == null)
+            {
+                RejectPlacement("your player has no resource gatherer on the server.", true);
+                return;
+            }
+
+            NetLandManager landManager = FindAnyObjectByType<NetLandManager>();
+            if (landManager == null)
+            {
+                RejectPlacement("the land manager is not available on the server.", true);
+                return;
+            }
+
+            NetworkManager manager = NetworkManager.Singleton;
+            if (manager == null || !manager.IsListening || !manager.IsServer || manager.ShutdownInProgress)
+            {
+                return;
+            }
+
+            if (netStablePrefab.GetComponent<NetworkObject>() == null)
+            {
+                RejectPlacement("the NetStable prefab has no NetworkObject component.", true);
+                return;
+            }
+
+            if (!manager.NetworkConfig.Prefabs.Contains(netStablePrefab))
+            {
+                RejectPlacement("the NetStable prefab is not registered as a NetworkPrefab.", true);
+                return;
+            }
+
+            Vector3 forward = GetFlatForward();
+            Vector3 groundPosition = transform.position + forward * placementDistance;
+            groundPosition.y = transform.position.y;
+            Vector3 position = groundPosition + Vector3.up * StableVerticalOffset;
+            Quaternion rotation = Quaternion.LookRotation(forward, Vector3.up);
+            if (!IsFinite(position))
+            {
+                return;
+            }
+
+            if (!landManager.TryGetHexAt(position, out HexCoord stableHex))
+            {
+                RejectPlacement("the Stable position is outside the playable hex grid.");
+                return;
+            }
+
+            if (!landManager.TryGetOwner(stableHex, out ulong hexOwnerId) || hexOwnerId != OwnerClientId)
+            {
+                RejectPlacement("The Stable must be placed on owned land.");
+                return;
+            }
+
+            HomeFootprint footprint = CreateFootprint(position, rotation, StableVisualSize);
+            if (registry.OverlapsAnyPlacedBuilding(footprint))
+            {
+                RejectPlacement("the Stable would overlap another building.");
+                return;
+            }
+
+            int woodCost = Mathf.Max(0, stableWoodCost);
+            if (!gatherer.TrySpend(ItemIds.Wood, woodCost))
+            {
+                RejectPlacement(
+                    $"your bag does not have enough Wood; {woodCost} Wood is required.");
+                return;
+            }
+
+            NetworkObject stableObject = NetworkObject.InstantiateAndSpawn(
+                netStablePrefab,
+                manager,
+                position: position,
+                rotation: rotation);
+            if (stableObject == null)
+            {
+                RejectPlacement("the server failed to spawn the NetStable prefab after deducting Wood.", true);
+                return;
+            }
+
+            _hasStable.Value = true;
+            _stableNetworkObjectId.Value = stableObject.NetworkObjectId;
+            _ownedHorseCount.Value = 0;
+            registry.PlacedBuildings.Add(footprint);
+        }
+
+        [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
         private void CycleNpcHouseGatherRpc()
         {
             if (!IsServer || !IsSpawned)
@@ -364,6 +555,122 @@ namespace Civilization.Net
 
                 npc.ServerCycleGatherResource();
             }
+        }
+
+        private void UpdateStableVisuals()
+        {
+            ulong stableId = _stableNetworkObjectId.Value;
+            int horseCount = _ownedHorseCount.Value;
+            if (stableId == 0UL)
+            {
+                if (_stableHorsesRoot != null)
+                {
+                    Destroy(_stableHorsesRoot);
+                    _stableHorsesRoot = null;
+                }
+
+                _stableVisualTransform = null;
+                _renderedStableId = 0UL;
+                _renderedHorseCount = -1;
+                return;
+            }
+
+            if (_stableVisualTransform == null || _renderedStableId != stableId)
+            {
+                _stableVisualTransform = FindStableTransform(stableId);
+                _renderedStableId = stableId;
+                _renderedHorseCount = -1;
+            }
+
+            if (_stableVisualTransform == null || _renderedHorseCount == horseCount)
+            {
+                return;
+            }
+
+            RefreshStableHorseVisuals(_stableVisualTransform, horseCount);
+            _renderedHorseCount = horseCount;
+        }
+
+        private static Transform FindStableTransform(ulong stableId)
+        {
+            NetworkObject[] objects = FindObjectsByType<NetworkObject>(
+                FindObjectsInactive.Exclude,
+                FindObjectsSortMode.None);
+            for (int i = 0; i < objects.Length; i++)
+            {
+                NetworkObject candidate = objects[i];
+                if (candidate != null && candidate.IsSpawned && candidate.NetworkObjectId == stableId)
+                {
+                    return candidate.transform;
+                }
+            }
+
+            return null;
+        }
+
+        private void RefreshStableHorseVisuals(Transform stableTransform, int horseCount)
+        {
+            if (_stableHorsesRoot != null)
+            {
+                _stableHorsesRoot.SetActive(false);
+                Destroy(_stableHorsesRoot);
+                _stableHorsesRoot = null;
+            }
+
+            if (stableTransform == null || horseCount <= 0)
+            {
+                return;
+            }
+
+            _stableHorsesRoot = new GameObject("Stable Horses");
+            _stableHorsesRoot.transform.SetParent(stableTransform, false);
+            int rows = Mathf.CeilToInt(horseCount / 3f);
+            float corralLength = 2.4f + (rows - 1) * 1.8f;
+            CreateVisualCube(
+                _stableHorsesRoot.transform,
+                "Stable Corral",
+                new Vector3(0f, -1.2f, 2.1f + corralLength * 0.5f),
+                new Vector3(8f, 0.1f, corralLength),
+                new Color(0.68f, 0.52f, 0.3f));
+            for (int i = 0; i < horseCount; i++)
+            {
+                int column = i % 3;
+                int row = i / 3;
+                GameObject horseVisual = CreateVisualCube(
+                    _stableHorsesRoot.transform,
+                    $"Stable Horse {i + 1}",
+                    new Vector3((column - 1) * 2.4f, -0.65f, 3.2f + row * 1.8f),
+                    new Vector3(1.5f, 1.2f, 2f),
+                    new Color(0.48f, 0.27f, 0.12f));
+                horseVisual.transform.localRotation = Quaternion.Euler(0f, 90f, 0f);
+            }
+        }
+
+        private static GameObject CreateVisualCube(
+            Transform parent,
+            string objectName,
+            Vector3 localPosition,
+            Vector3 localScale,
+            Color color)
+        {
+            GameObject visual = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            visual.name = objectName;
+            visual.transform.SetParent(parent, false);
+            visual.transform.localPosition = localPosition;
+            visual.transform.localScale = localScale;
+            Renderer renderer = visual.GetComponent<Renderer>();
+            if (renderer != null)
+            {
+                renderer.material.color = color;
+            }
+
+            Collider visualCollider = visual.GetComponent<Collider>();
+            if (visualCollider != null)
+            {
+                Destroy(visualCollider);
+            }
+
+            return visual;
         }
 
         /// <summary>

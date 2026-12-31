@@ -1,6 +1,8 @@
+using System.Collections.Generic;
 using UnityEngine;
 using Unity.Netcode;
 using Civilization.Monsters;
+using Civilization.World;
 
 namespace Civilization.Net
 {
@@ -17,6 +19,19 @@ namespace Civilization.Net
         private const float MaxSpawnTargetAttempts = 12f;
         private const float ReachedTargetSqr = 0.01f;
         private const float CaptureThreshold = 0.35f;
+        private const float HabitatSampleSpacing = 0.5f;
+
+        public readonly struct WallSegment2D
+        {
+            public WallSegment2D(Vector2 start, Vector2 end)
+            {
+                Start = start;
+                End = end;
+            }
+
+            public Vector2 Start { get; }
+            public Vector2 End { get; }
+        }
 
         private readonly NetworkVariable<int> _species = new NetworkVariable<int>(
             (int)MonsterSpecies.Dog,
@@ -59,6 +74,13 @@ namespace Civilization.Net
         private float _windUpRemaining;
         private float _attackCooldownRemaining;
         private NetPlayerCombat _target;
+        private HexGridManager _habitatGrid;
+        private NetLandManager _landManager;
+        private bool _hasForestHabitat;
+        private bool _wallsDirty = true;
+        private bool _landEventsSubscribed;
+        private float _wallCacheTime = float.NegativeInfinity;
+        private readonly List<WallSegment2D> _wallSegments = new List<WallSegment2D>();
 
         private Renderer _cubeRenderer;
         private Renderer _sphereRenderer;
@@ -71,6 +93,8 @@ namespace Civilization.Net
         public float MaxHp => _maxHp.Value;
         public bool IsAlive => IsSpawned && !_isDead && !_isCaptured && _hp.Value > 0f;
 
+        public event System.Action<NetWildMonster> Lost;
+
         public bool CanBeCaptured =>
             IsServer &&
             IsSpawned &&
@@ -79,6 +103,64 @@ namespace Civilization.Net
             Species != MonsterSpecies.Horse &&
             _maxHp.Value > 0f &&
             (double)_hp.Value / _maxHp.Value <= (double)CaptureThreshold;
+
+        public bool IsHorseCapturable(float hpThreshold)
+        {
+            if (!IsServer ||
+                !IsSpawned ||
+                _isDead ||
+                _isCaptured ||
+                Species != MonsterSpecies.Horse ||
+                _maxHp.Value <= 0f ||
+                _hp.Value <= 0f)
+            {
+                return false;
+            }
+
+            double ratio = (double)_hp.Value / _maxHp.Value;
+            return ratio < (double)Mathf.Clamp01(hpThreshold);
+        }
+
+        /// <summary>
+        /// Server-only horse capture roll. A failed roll kills the horse and notifies the spawner.
+        /// </summary>
+        public bool TryCaptureHorse(float hpThreshold, float successChance)
+        {
+            if (!IsHorseCapturable(hpThreshold))
+            {
+                return false;
+            }
+
+            float chance = Mathf.Clamp01(successChance);
+            bool captured = chance >= 1f ||
+                            (chance > 0f && UnityEngine.Random.value < chance);
+            if (!captured)
+            {
+                _hp.Value = 0f;
+                _isDead = true;
+                _isFleeing = false;
+                _isWindingUp = false;
+                _target = null;
+                Lost?.Invoke(this);
+                if (NetworkObject != null && NetworkObject.IsSpawned)
+                {
+                    NetworkObject.Despawn(true);
+                }
+
+                return false;
+            }
+
+            _isCaptured = true;
+            _isFleeing = false;
+            _isWindingUp = false;
+            _target = null;
+            if (NetworkObject != null && NetworkObject.IsSpawned)
+            {
+                NetworkObject.Despawn(true);
+            }
+
+            return true;
+        }
 
         /// <summary>
         /// Server-only capture entry point. Removes the monster immediately so no other player can capture it.
@@ -139,6 +221,17 @@ namespace Civilization.Net
                 playfieldBounds.size.z > NetCombatRules.BoundaryPadding * 2f;
         }
 
+        /// <summary>
+        /// Server-only configuration that confines this monster to unowned Forest traversal and walls.
+        /// </summary>
+        public void ConfigureHorseHabitat(HexGridManager gridManager, NetLandManager landManager)
+        {
+            _habitatGrid = gridManager;
+            _landManager = landManager;
+            _hasForestHabitat = gridManager != null;
+            _wallsDirty = true;
+        }
+
         public override void OnNetworkSpawn()
         {
             _species.OnValueChanged += HandleSpeciesChanged;
@@ -154,6 +247,10 @@ namespace Civilization.Net
                 _spawnPosition.y = _groundY;
                 transform.position = _spawnPosition;
                 _targetPosition = ChooseRoamTarget();
+                if (_hasForestHabitat)
+                {
+                    SubscribeLandEvents();
+                }
             }
 
             ApplyPresentation();
@@ -163,6 +260,7 @@ namespace Civilization.Net
         {
             _species.OnValueChanged -= HandleSpeciesChanged;
             _hp.OnValueChanged -= HandleHpChanged;
+            UnsubscribeLandEvents();
         }
 
         public override void OnDestroy()
@@ -219,6 +317,12 @@ namespace Civilization.Net
                 transform.position,
                 _targetPosition,
                 speed * deltaTime));
+            if (_hasForestHabitat && !IsPathAllowed(transform.position, nextPosition))
+            {
+                _targetPosition = _isFleeing ? ChooseFleeTargetPosition() : ChooseRoamTarget();
+                return;
+            }
+
             Vector3 displacement = nextPosition - transform.position;
             transform.position = nextPosition;
             if (displacement.sqrMagnitude > 0.000001f)
@@ -289,7 +393,14 @@ namespace Civilization.Net
             _isFleeing = false;
             _isWindingUp = false;
             _target = null;
-            AwardDrop(killerClientId);
+            if (_configuredSpecies == MonsterSpecies.Horse)
+            {
+                Lost?.Invoke(this);
+            }
+            else
+            {
+                AwardDrop(killerClientId);
+            }
 
             if (NetworkObject != null && NetworkObject.IsSpawned)
             {
@@ -493,7 +604,9 @@ namespace Civilization.Net
             }
 
             away.Normalize();
-            _targetPosition = ClampToPlayfield(transform.position + away * NetCombatRules.FleeDistance);
+            _targetPosition = _hasForestHabitat
+                ? ChooseHabitatFleeTargetPosition(away)
+                : ClampToPlayfield(transform.position + away * NetCombatRules.FleeDistance);
         }
 
         private static NetPlayerCombat FindKillerPlayer(ulong clientId)
@@ -534,8 +647,52 @@ namespace Civilization.Net
 
         private Vector3 ChooseRoamTarget()
         {
+            if (_hasForestHabitat)
+            {
+                return ChooseHabitatTargetPosition();
+            }
+
             Vector2 offset = Random.insideUnitCircle * _configuredRoamingRadius;
             return ClampToPlayfield(_spawnPosition + new Vector3(offset.x, 0f, offset.y));
+        }
+
+        private Vector3 ChooseHabitatTargetPosition()
+        {
+            Vector3 origin = transform.position;
+            float radius = Mathf.Max(_configuredRoamingRadius, 0.5f);
+            for (int attempt = 0; attempt < 32; attempt++)
+            {
+                Vector2 offset = Random.insideUnitCircle * radius;
+                Vector3 candidate = ClampToPlayfield(origin + new Vector3(offset.x, 0f, offset.y));
+                if ((candidate - origin).sqrMagnitude < 0.01f || !IsPathAllowed(origin, candidate))
+                {
+                    continue;
+                }
+
+                return candidate;
+            }
+
+            int startAngleIndex = Random.Range(0, 16);
+            for (int ring = 0; ring < 3; ring++)
+            {
+                float ringRadius = radius * (1f - ring * 0.3f);
+                for (int i = 0; i < 16; i++)
+                {
+                    float angle = (startAngleIndex + i) * (Mathf.PI * 2f / 16f);
+                    Vector3 candidate = ClampToPlayfield(origin + new Vector3(
+                        Mathf.Cos(angle) * ringRadius,
+                        0f,
+                        Mathf.Sin(angle) * ringRadius));
+                    if ((candidate - origin).sqrMagnitude < 0.01f || !IsPathAllowed(origin, candidate))
+                    {
+                        continue;
+                    }
+
+                    return candidate;
+                }
+            }
+
+            return origin;
         }
 
         private Vector3 ChooseFleeTargetPosition()
@@ -547,8 +704,270 @@ namespace Civilization.Net
                 away = Vector3.forward;
             }
 
-            return ClampToPlayfield(
-                transform.position + away.normalized * NetCombatRules.FleeDistance);
+            away.Normalize();
+            if (_hasForestHabitat)
+            {
+                return ChooseHabitatFleeTargetPosition(away);
+            }
+
+            return ClampToPlayfield(transform.position + away * NetCombatRules.FleeDistance);
+        }
+
+        private Vector3 ChooseHabitatFleeTargetPosition(Vector3 away)
+        {
+            Vector3 origin = transform.position;
+            Vector3 bestTarget = origin;
+            float bestScore = float.NegativeInfinity;
+            float[] distanceFractions = { 1f, 0.65f, 0.35f };
+            ConsiderHabitatFleeDirection(away, away, distanceFractions, ref bestTarget, ref bestScore);
+            const int directionCount = 24;
+            for (int i = 0; i < directionCount; i++)
+            {
+                float angle = i * (Mathf.PI * 2f / directionCount);
+                Vector3 direction = new Vector3(Mathf.Cos(angle), 0f, Mathf.Sin(angle));
+                ConsiderHabitatFleeDirection(direction, away, distanceFractions, ref bestTarget, ref bestScore);
+            }
+
+            return bestScore > float.NegativeInfinity ? bestTarget : ChooseHabitatTargetPosition();
+        }
+
+        private void ConsiderHabitatFleeDirection(
+            Vector3 direction,
+            Vector3 away,
+            float[] distanceFractions,
+            ref Vector3 bestTarget,
+            ref float bestScore)
+        {
+            Vector3 origin = transform.position;
+            for (int i = 0; i < distanceFractions.Length; i++)
+            {
+                Vector3 candidate = ClampToPlayfield(
+                    origin + direction * (NetCombatRules.FleeDistance * distanceFractions[i]));
+                Vector3 displacement = candidate - origin;
+                displacement.y = 0f;
+                float distance = displacement.magnitude;
+                if (distance <= 0.1f || !IsPathAllowed(origin, candidate))
+                {
+                    continue;
+                }
+
+                float score = Vector3.Dot(displacement / distance, away) * distance;
+                if (score > bestScore)
+                {
+                    bestScore = score;
+                    bestTarget = candidate;
+                }
+            }
+        }
+
+        private bool IsPathAllowed(Vector3 from, Vector3 to)
+        {
+            if (!_hasForestHabitat)
+            {
+                return true;
+            }
+
+            if (!IsPathInsideHabitat(from, to))
+            {
+                return false;
+            }
+
+            if (_wallsDirty || Time.time - _wallCacheTime >= 0.5f)
+            {
+                RefreshWallSegments();
+            }
+
+            return !IsPathBlockedByWalls(_wallSegments, from, to);
+        }
+
+        private bool IsPathInsideHabitat(Vector3 from, Vector3 to)
+        {
+            float distance = FlatDistance(from, to);
+            int steps = Mathf.Max(1, Mathf.CeilToInt(distance / HabitatSampleSpacing));
+            for (int i = 1; i <= steps; i++)
+            {
+                Vector3 sample = Vector3.Lerp(from, to, (float)i / steps);
+                if (!IsInsideHabitat(sample))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private bool IsInsideHabitat(Vector3 position)
+        {
+            return _habitatGrid != null &&
+                   _habitatGrid.Tiles.TryGetValue(_habitatGrid.WorldToHex(position), out HexTileData tile) &&
+                   tile.Biome == BiomeType.Forest;
+        }
+
+        private void RefreshWallSegments()
+        {
+            CollectActiveWallSegments(_landManager, _habitatGrid, _wallSegments);
+            _wallsDirty = false;
+            _wallCacheTime = Time.time;
+        }
+
+        private void SubscribeLandEvents()
+        {
+            if (_landEventsSubscribed || _landManager == null)
+            {
+                return;
+            }
+
+            _landManager.LandStateChanged += MarkWallsDirty;
+            _landManager.WallStateChanged += MarkWallsDirty;
+            _landManager.LandStateCleared += MarkWallsDirty;
+            _landEventsSubscribed = true;
+        }
+
+        private void UnsubscribeLandEvents()
+        {
+            if (!_landEventsSubscribed || _landManager == null)
+            {
+                _landEventsSubscribed = false;
+                return;
+            }
+
+            _landManager.LandStateChanged -= MarkWallsDirty;
+            _landManager.WallStateChanged -= MarkWallsDirty;
+            _landManager.LandStateCleared -= MarkWallsDirty;
+            _landEventsSubscribed = false;
+        }
+
+        private void MarkWallsDirty()
+        {
+            _wallsDirty = true;
+        }
+
+        public static void CollectActiveWallSegments(
+            NetLandManager landManager,
+            HexGridManager grid,
+            List<WallSegment2D> segments)
+        {
+            if (segments == null)
+            {
+                return;
+            }
+
+            segments.Clear();
+            if (landManager == null || grid == null)
+            {
+                return;
+            }
+
+            var owners = new List<ulong>();
+            landManager.CopyOwnerIds(owners);
+            if (owners.Count == 0)
+            {
+                return;
+            }
+
+            HashSet<HexCoord> outsideHexes =
+                LandPurchaseRules.FindOutsideHexes(grid.Tiles, grid.NeighborDirections);
+            var exposedKeys = new List<WallEdgeKey>();
+            var validGateKeys = new HashSet<WallEdgeKey>();
+            for (int i = 0; i < owners.Count; i++)
+            {
+                ulong ownerId = owners[i];
+                NetLandWallRules.BuildOwnerPerimeter(
+                    grid.Tiles,
+                    grid.NeighborDirections,
+                    ownerId,
+                    outsideHexes,
+                    exposedKeys,
+                    validGateKeys);
+                for (int j = 0; j < exposedKeys.Count; j++)
+                {
+                    WallEdgeKey key = exposedKeys[j];
+                    if (landManager.TryGetWallHp(ownerId, key, out float hp) && hp <= 0f)
+                    {
+                        continue;
+                    }
+
+                    TerritoryGeometry.GetHexEdgeGeometry(
+                        grid.HexToWorld(key.Hex),
+                        grid.HexRadius,
+                        key.EdgeIndex,
+                        out Vector3 start,
+                        out Vector3 end,
+                        out _,
+                        out _);
+                    segments.Add(new WallSegment2D(
+                        new Vector2(start.x, start.z),
+                        new Vector2(end.x, end.z)));
+                }
+            }
+        }
+
+        public static bool IsPathBlockedByWalls(
+            List<WallSegment2D> segments,
+            Vector3 from,
+            Vector3 to)
+        {
+            if (segments == null || segments.Count == 0)
+            {
+                return false;
+            }
+
+            Vector2 start = new Vector2(from.x, from.z);
+            Vector2 end = new Vector2(to.x, to.z);
+            if ((end - start).sqrMagnitude <= 0.0000001f)
+            {
+                return false;
+            }
+
+            for (int i = 0; i < segments.Count; i++)
+            {
+                WallSegment2D segment = segments[i];
+                if (SegmentsIntersect(start, end, segment.Start, segment.End))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static bool SegmentsIntersect(Vector2 p1, Vector2 p2, Vector2 q1, Vector2 q2)
+        {
+            const float epsilon = 0.00001f;
+            Vector2 r = p2 - p1;
+            Vector2 s = q2 - q1;
+            float denominator = Cross(r, s);
+            Vector2 qp = q1 - p1;
+            if (Mathf.Abs(denominator) > epsilon)
+            {
+                float t = Cross(qp, s) / denominator;
+                float u = Cross(qp, r) / denominator;
+                return t >= -epsilon && t <= 1f + epsilon &&
+                       u >= -epsilon && u <= 1f + epsilon;
+            }
+
+            if (Mathf.Abs(Cross(qp, r)) > epsilon)
+            {
+                return false;
+            }
+
+            float lengthSquared = Vector2.Dot(r, r);
+            if (lengthSquared <= epsilon)
+            {
+                float sq = Vector2.Dot(q1 - p1, q1 - p1);
+                return sq <= epsilon * epsilon;
+            }
+
+            float t0 = Vector2.Dot(q1 - p1, r) / lengthSquared;
+            float t1 = Vector2.Dot(q2 - p1, r) / lengthSquared;
+            float min = Mathf.Min(t0, t1);
+            float max = Mathf.Max(t0, t1);
+            return max >= -epsilon && min <= 1f + epsilon;
+        }
+
+        private static float Cross(Vector2 first, Vector2 second)
+        {
+            return first.x * second.y - first.y * second.x;
         }
 
         private Vector3 ClampToPlayfield(Vector3 position)

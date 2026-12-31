@@ -25,6 +25,8 @@ namespace Civilization.Net
         private const float CastMoveTolerance = 0.1f;
         private const float CastJumpTolerance = 0.08f;
         private const float WildCaptureRange = 4f;
+        private const float HorseCaptureHpThreshold = 0.35f;
+        private const float HorseCaptureSuccessChance = 0.7f;
         private const float CaptureMessageSeconds = 3f;
         private const float ClanMessageSeconds = 4f;
 
@@ -60,6 +62,7 @@ namespace Civilization.Net
         private bool _hasInitialPosition;
         private NetResourceGatherer _resourceGatherer;
         private NetLandPlayer _landPlayer;
+        private NetBuilder _builder;
         private bool _isTeleportCasting;
         private float _teleportCastEndTime;
         private Vector3 _teleportCastAnchor;
@@ -121,6 +124,7 @@ namespace Civilization.Net
         {
             _resourceGatherer = GetComponent<NetResourceGatherer>();
             _landPlayer = GetComponent<NetLandPlayer>();
+            _builder = GetComponent<NetBuilder>();
 
             if (!IsServer)
             {
@@ -212,11 +216,6 @@ namespace Civilization.Net
                     continue;
                 }
 
-                if (monster.Species == Civilization.Monsters.MonsterSpecies.Horse)
-                {
-                    continue;
-                }
-
                 float distanceSquared = (monster.transform.position - origin).sqrMagnitude;
                 if (distanceSquared > rangeSqr)
                 {
@@ -229,7 +228,10 @@ namespace Civilization.Net
                     nearestAny = monster;
                 }
 
-                if (monster.CanBeCaptured && distanceSquared <= nearestCapturableSqr)
+                bool capturable = monster.Species == Civilization.Monsters.MonsterSpecies.Horse
+                    ? CanCaptureHorse(monster)
+                    : monster.CanBeCaptured;
+                if (capturable && distanceSquared <= nearestCapturableSqr)
                 {
                     nearestCapturableSqr = distanceSquared;
                     nearestCapturable = monster;
@@ -238,10 +240,23 @@ namespace Civilization.Net
 
             if (nearestCapturable == null)
             {
+                if (nearestAny != null &&
+                    nearestAny.Species == Civilization.Monsters.MonsterSpecies.Horse)
+                {
+                    AttemptCaptureHorse(nearestAny);
+                    return;
+                }
+
                 ShowCaptureMessageRpc(
                     nearestAny != null
                         ? "Monster is not weakened enough to capture."
                         : "No weakened wild monster in range.");
+                return;
+            }
+
+            if (nearestCapturable.Species == Civilization.Monsters.MonsterSpecies.Horse)
+            {
+                AttemptCaptureHorse(nearestCapturable);
                 return;
             }
 
@@ -254,6 +269,54 @@ namespace Civilization.Net
 
             _capturedSpecies.Add((int)species);
             ShowCaptureMessageRpc($"Captured {NetCombatRules.GetDisplayName(species)}!");
+        }
+
+        private bool CanCaptureHorse(NetWildMonster horse)
+        {
+            if (horse == null || _builder == null || !_builder.HasStable)
+            {
+                return false;
+            }
+
+            if (_builder.OwnedHorseCount >= _builder.ServerGetHorseLimit())
+            {
+                return false;
+            }
+
+            return horse.IsHorseCapturable(HorseCaptureHpThreshold);
+        }
+
+        private void AttemptCaptureHorse(NetWildMonster horse)
+        {
+            if (_builder == null || !_builder.HasStable)
+            {
+                ShowCaptureMessageRpc("Build a Stable first (G)");
+                return;
+            }
+
+            int horseLimit = _builder.ServerGetHorseLimit();
+            int ownedCount = _builder.OwnedHorseCount;
+            if (ownedCount >= horseLimit)
+            {
+                ShowCaptureMessageRpc($"Horse limit reached ({ownedCount}/{horseLimit})");
+                return;
+            }
+
+            if (!horse.IsHorseCapturable(HorseCaptureHpThreshold))
+            {
+                ShowCaptureMessageRpc(
+                    $"Weaken the horse below {HorseCaptureHpThreshold * 100f:0.#}% HP first");
+                return;
+            }
+
+            if (!horse.TryCaptureHorse(HorseCaptureHpThreshold, HorseCaptureSuccessChance))
+            {
+                ShowCaptureMessageRpc("Capture failed - the horse was lost");
+                return;
+            }
+
+            _builder.ServerIncrementOwnedHorses();
+            ShowCaptureMessageRpc("Captured Horse!");
         }
 
         [Rpc(SendTo.Owner, InvokePermission = RpcInvokePermission.Server)]
@@ -763,7 +826,7 @@ namespace Civilization.Net
             bool showCast = _teleportCastRemaining.Value > 0f;
             bool showMessage = !string.IsNullOrEmpty(_captureMessage) && Time.time < _captureMessageUntil;
             bool showClanMessage = !string.IsNullOrEmpty(_clanMessage) && Time.time < _clanMessageUntil;
-            float height = 24f + 88f + (showCast ? 22f : 0f) + (showMessage ? 22f : 0f) +
+            float height = 24f + 110f + (showCast ? 22f : 0f) + (showMessage ? 22f : 0f) +
                            (showClanMessage ? 22f : 0f) + resourceCount * rowHeight + 8f;
             GUI.Box(new Rect(x, y, width, height), "Player");
 
@@ -784,6 +847,12 @@ namespace Civilization.Net
             GUI.Label(
                 new Rect(x + 10f, lineY, width - 20f, 22f),
                 $"Captured: {_capturedSpecies.Count}");
+            lineY += 22f;
+            int ownedHorses = _builder != null ? _builder.OwnedHorseCount : 0;
+            string stableStatus = _builder != null && _builder.HasStable ? "Stable" : "No Stable";
+            GUI.Label(
+                new Rect(x + 10f, lineY, width - 20f, 22f),
+                $"Horses: {ownedHorses} ({stableStatus})");
             lineY += 22f;
             if (showCast)
             {
