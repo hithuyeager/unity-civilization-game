@@ -1,0 +1,69 @@
+using Unity.Netcode;
+using UnityEngine;
+using UnityEngine.InputSystem;
+
+namespace Civilization.Net
+{
+    /// <summary>
+    /// Sends the owning player's L key to the server so land purchases stay server-authoritative.
+    /// </summary>
+    [DisallowMultipleComponent]
+    [RequireComponent(typeof(NetResourceGatherer))]
+    public sealed class NetLandPlayer : NetworkBehaviour
+    {
+        private void Update()
+        {
+            if (!IsSpawned || !IsOwner)
+            {
+                return;
+            }
+
+            Keyboard keyboard = Keyboard.current;
+            if (keyboard != null && keyboard.lKey.wasPressedThisFrame)
+            {
+                RequestBuyStandingHexRpc();
+            }
+        }
+
+        [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
+        private void RequestBuyStandingHexRpc()
+        {
+            NetLandManager manager = FindAnyObjectByType<NetLandManager>();
+            if (manager == null)
+            {
+                RejectOnServer("the land manager is not available on the server.");
+                return;
+            }
+
+            NetResourceGatherer gatherer = GetComponent<NetResourceGatherer>();
+            if (gatherer == null)
+            {
+                RejectOnServer("your player has no clan store component on the server.");
+                return;
+            }
+
+            if (manager.TryBuyStandingHex(OwnerClientId, transform.position, gatherer, out string rejection))
+            {
+                return;
+            }
+
+            NotifyBuyRejectedRpc($"Land purchase rejected for player {OwnerClientId}: {rejection}");
+        }
+
+        private void RejectOnServer(string reason)
+        {
+            string message = $"Land purchase rejected for player {OwnerClientId}: {reason}";
+            Debug.LogWarning(message, this);
+            NotifyBuyRejectedRpc(message);
+        }
+
+        [Rpc(SendTo.Owner, InvokePermission = RpcInvokePermission.Server)]
+        private void NotifyBuyRejectedRpc(string message)
+        {
+            if (!IsServer)
+            {
+                Debug.LogWarning(message, this);
+            }
+        }
+    }
+}

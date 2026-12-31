@@ -1,0 +1,602 @@
+using System;
+using System.Collections.Generic;
+using Civilization.Economy;
+using Civilization.World;
+using Unity.Netcode;
+using UnityEngine;
+using UnityEngine.Rendering;
+
+namespace Civilization.Net
+{
+    /// <summary>
+    /// One server-owned hex entry replicated to every client, including late joiners.
+    /// </summary>
+    public struct NetLandHexState : INetworkSerializable, IEquatable<NetLandHexState>
+    {
+        public int Q;
+        public int R;
+        public ulong OwnerId;
+        public int ColorIndex;
+
+        public NetLandHexState(HexCoord coord, ulong ownerId, int colorIndex)
+        {
+            Q = coord.q;
+            R = coord.r;
+            OwnerId = ownerId;
+            ColorIndex = colorIndex;
+        }
+
+        public HexCoord Coord => new HexCoord(Q, R);
+
+        public void NetworkSerialize<T>(BufferSerializer<T> serializer)
+            where T : IReaderWriter
+        {
+            serializer.SerializeValue(ref Q);
+            serializer.SerializeValue(ref R);
+            serializer.SerializeValue(ref OwnerId);
+            serializer.SerializeValue(ref ColorIndex);
+        }
+
+        public bool Equals(NetLandHexState other)
+        {
+            return Q == other.Q &&
+                   R == other.R &&
+                   OwnerId == other.OwnerId &&
+                   ColorIndex == other.ColorIndex;
+        }
+
+        public override bool Equals(object obj)
+        {
+            return obj is NetLandHexState other && Equals(other);
+        }
+
+        public override int GetHashCode()
+        {
+            return HashCode.Combine(Q, R, OwnerId, ColorIndex);
+        }
+    }
+
+    /// <summary>
+    /// Server-authoritative per-player hex ownership with replicated owner-coloured overlays.
+    /// </summary>
+    [DisallowMultipleComponent]
+    [RequireComponent(typeof(NetworkObject))]
+    public sealed class NetLandManager : NetworkBehaviour
+    {
+        public const int DefaultGoldCost = 10;
+        public const int DefaultWoodCost = 10;
+
+        private const float OverlayAlpha = 0.58f;
+        private const float OverlayRadiusScale = 0.96f;
+        private const float OverlayHeightOffset = 0.03f;
+
+        private static readonly Color[] OwnerColors =
+        {
+            new Color(0.95f, 0.25f, 0.25f),
+            new Color(0.20f, 0.50f, 0.98f),
+            new Color(0.98f, 0.82f, 0.18f),
+            new Color(0.86f, 0.25f, 0.90f),
+            new Color(0.15f, 0.85f, 0.88f),
+            new Color(1.00f, 0.52f, 0.14f),
+            new Color(0.40f, 0.85f, 0.25f),
+            new Color(0.52f, 0.30f, 0.92f),
+            new Color(1.00f, 0.45f, 0.68f),
+            new Color(0.10f, 0.62f, 0.58f),
+            new Color(0.65f, 0.42f, 0.22f),
+            new Color(0.20f, 0.28f, 0.65f),
+            new Color(0.58f, 0.65f, 0.18f),
+            new Color(0.70f, 0.16f, 0.32f),
+            new Color(0.45f, 0.92f, 0.68f),
+            new Color(0.55f, 0.60f, 0.72f),
+            new Color(0.92f, 0.68f, 0.36f),
+            new Color(0.72f, 0.40f, 0.95f),
+            new Color(0.97f, 0.48f, 0.42f),
+            new Color(0.22f, 0.72f, 0.85f)
+        };
+
+        [SerializeField] private HexGridManager hexGrid;
+        [SerializeField, Min(0)] private int goldCost = DefaultGoldCost;
+        [SerializeField, Min(0)] private int woodCost = DefaultWoodCost;
+
+        private NetworkList<NetLandHexState> _ownedHexes;
+        private readonly Dictionary<HexCoord, NetLandHexState> _ownership = new();
+        private readonly Dictionary<int, Material> _overlayMaterials = new();
+        private readonly List<Mesh> _overlayMeshes = new();
+        private GameObject _overlayRoot;
+
+        public int GoldCost => goldCost;
+        public int WoodCost => woodCost;
+
+        private void Awake()
+        {
+            _ownedHexes = new NetworkList<NetLandHexState>(
+                default,
+                NetworkVariableReadPermission.Everyone,
+                NetworkVariableWritePermission.Server);
+            ResolveGrid();
+        }
+
+        public override void OnNetworkSpawn()
+        {
+            ResolveGrid();
+            if (IsServer && _ownedHexes.Count > 0)
+            {
+                _ownedHexes.Clear();
+            }
+
+            _ownedHexes.OnListChanged += HandleOwnedHexesChanged;
+            RefreshState();
+        }
+
+        public override void OnNetworkDespawn()
+        {
+            if (_ownedHexes != null)
+            {
+                _ownedHexes.OnListChanged -= HandleOwnedHexesChanged;
+            }
+
+            _ownership.Clear();
+            DestroyOverlays();
+        }
+
+        public override void OnDestroy()
+        {
+            DestroyOverlays();
+            foreach (KeyValuePair<int, Material> entry in _overlayMaterials)
+            {
+                DestroyRuntimeObject(entry.Value);
+            }
+
+            _overlayMaterials.Clear();
+            base.OnDestroy();
+        }
+
+        /// <summary>
+        /// Returns whether the supplied world position maps to a hex in the generated grid.
+        /// </summary>
+        public bool TryGetHexAt(Vector3 worldPosition, out HexCoord coord)
+        {
+            coord = default;
+            if (hexGrid == null)
+            {
+                return false;
+            }
+
+            coord = hexGrid.WorldToHex(worldPosition);
+            return hexGrid.Tiles.ContainsKey(coord);
+        }
+
+        /// <summary>
+        /// Server-only check used by house placement before any resource is charged or object spawned.
+        /// </summary>
+        public bool CanClaimHexForHouse(ulong ownerId, HexCoord coord, out string rejection)
+        {
+            rejection = null;
+            if (!IsServer || !IsSpawned)
+            {
+                rejection = "the land manager is not running on the server.";
+                return false;
+            }
+
+            if (hexGrid == null)
+            {
+                rejection = "the hex grid is not available on the server.";
+                return false;
+            }
+
+            if (!hexGrid.Tiles.ContainsKey(coord))
+            {
+                rejection = $"the house hex {coord} is outside the playable grid.";
+                return false;
+            }
+
+            if (_ownership.TryGetValue(coord, out NetLandHexState existing) && existing.OwnerId != ownerId)
+            {
+                rejection = $"hex {coord} is already owned by player {existing.OwnerId}.";
+                return false;
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// Server-only: claims the house hex for free. Existing land owned by the same player is kept.
+        /// </summary>
+        public bool ClaimHexForHouse(ulong ownerId, HexCoord coord, out string rejection)
+        {
+            if (!CanClaimHexForHouse(ownerId, coord, out rejection))
+            {
+                return false;
+            }
+
+            if (_ownership.ContainsKey(coord))
+            {
+                return true;
+            }
+
+            int colorIndex = GetOrAssignColorIndex(ownerId);
+            _ownedHexes.Add(new NetLandHexState(coord, ownerId, colorIndex));
+            Debug.Log($"[NetLand] House placement claimed hex {coord} for player {ownerId} for free.");
+            return true;
+        }
+
+        /// <summary>
+        /// Server-only: buys the hex beneath the player's standing position from their clan store.
+        /// </summary>
+        public bool TryBuyStandingHex(
+            ulong buyerId,
+            Vector3 standingPosition,
+            NetResourceGatherer gatherer,
+            out string rejection)
+        {
+            if (hexGrid == null)
+            {
+                return RejectBuy(buyerId, "the hex grid is not available on the server.", out rejection);
+            }
+
+            HexCoord coord = hexGrid.WorldToHex(standingPosition);
+            return TryBuyHex(buyerId, coord, gatherer, out rejection);
+        }
+
+        /// <summary>
+        /// Server-only: validates ownership, adjacency, and payment before adding a bought hex.
+        /// </summary>
+        public bool TryBuyHex(
+            ulong buyerId,
+            HexCoord coord,
+            NetResourceGatherer gatherer,
+            out string rejection)
+        {
+            rejection = null;
+            if (!IsServer || !IsSpawned)
+            {
+                return RejectBuy(buyerId, "the land manager is not running on the server.", out rejection);
+            }
+
+            if (hexGrid == null || !hexGrid.Tiles.ContainsKey(coord))
+            {
+                return RejectBuy(buyerId, $"hex {coord} is outside the playable grid.", out rejection);
+            }
+
+            if (_ownership.TryGetValue(coord, out NetLandHexState existing))
+            {
+                string reason = existing.OwnerId == buyerId
+                    ? $"you already own hex {coord}."
+                    : $"hex {coord} is already owned by player {existing.OwnerId}.";
+                return RejectBuy(buyerId, reason, out rejection);
+            }
+
+            if (!LandPurchaseRules.IsAdjacentToOwnedHex(
+                    coord,
+                    hexGrid.NeighborDirections,
+                    neighbor => IsOwnedBy(neighbor, buyerId)))
+            {
+                return RejectBuy(buyerId, $"hex {coord} is not adjacent to your own land.", out rejection);
+            }
+
+            if (!ResourceCosts.AreNonNegative(goldCost, woodCost))
+            {
+                return RejectBuy(
+                    buyerId,
+                    $"the server's land cost is invalid ({goldCost} Gold and {woodCost} Wood).",
+                    out rejection);
+            }
+
+            if (gatherer == null || !gatherer.IsSpawned || gatherer.OwnerClientId != buyerId)
+            {
+                return RejectBuy(
+                    buyerId,
+                    "your player's clan store could not be verified on the server.",
+                    out rejection);
+            }
+
+            if (!gatherer.TrySpendClanStore(goldCost, woodCost, out string fundsReason))
+            {
+                return RejectBuy(buyerId, fundsReason, out rejection);
+            }
+
+            int colorIndex = GetOrAssignColorIndex(buyerId);
+            _ownedHexes.Add(new NetLandHexState(coord, buyerId, colorIndex));
+            Debug.Log(
+                $"[NetLand] Player {buyerId} bought hex {coord} for {goldCost} Gold and {woodCost} Wood " +
+                "from their clan store.");
+            return true;
+        }
+
+        /// <summary>
+        /// Gets the replicated owner of a hex, if any.
+        /// </summary>
+        public bool TryGetOwner(HexCoord coord, out ulong ownerId)
+        {
+            if (_ownership.TryGetValue(coord, out NetLandHexState state))
+            {
+                ownerId = state.OwnerId;
+                return true;
+            }
+
+            ownerId = 0;
+            return false;
+        }
+
+        /// <summary>
+        /// Gets the palette colour used for a server-assigned colour slot.
+        /// </summary>
+        public static Color GetOwnerColor(int colorIndex)
+        {
+            return OwnerColors[PositiveModulo(colorIndex, OwnerColors.Length)];
+        }
+
+        private bool RejectBuy(ulong buyerId, string reason, out string rejection)
+        {
+            rejection = reason;
+            Debug.LogWarning($"[NetLand] Buy rejected for player {buyerId}: {reason}", this);
+            return false;
+        }
+
+        private bool IsOwnedBy(HexCoord coord, ulong ownerId)
+        {
+            return _ownership.TryGetValue(coord, out NetLandHexState state) && state.OwnerId == ownerId;
+        }
+
+        private int GetOrAssignColorIndex(ulong ownerId)
+        {
+            for (int i = 0; i < _ownedHexes.Count; i++)
+            {
+                if (_ownedHexes[i].OwnerId == ownerId)
+                {
+                    return _ownedHexes[i].ColorIndex;
+                }
+            }
+
+            var used = new bool[OwnerColors.Length];
+            for (int i = 0; i < _ownedHexes.Count; i++)
+            {
+                int existingColor = _ownedHexes[i].ColorIndex;
+                if (existingColor >= 0 && existingColor < used.Length)
+                {
+                    used[existingColor] = true;
+                }
+            }
+
+            for (int i = 0; i < used.Length; i++)
+            {
+                if (!used[i])
+                {
+                    return i;
+                }
+            }
+
+            int fallback = PositiveModulo((int)(ownerId % (ulong)OwnerColors.Length), OwnerColors.Length);
+            Debug.LogWarning(
+                $"[NetLand] More land owners than the {OwnerColors.Length} palette colours; " +
+                $"player {ownerId} reuses colour slot {fallback}.",
+                this);
+            return fallback;
+        }
+
+        private void HandleOwnedHexesChanged(NetworkListEvent<NetLandHexState> changeEvent)
+        {
+            RefreshState();
+        }
+
+        private void RefreshState()
+        {
+            ResolveGrid();
+            _ownership.Clear();
+            for (int i = 0; i < _ownedHexes.Count; i++)
+            {
+                NetLandHexState state = _ownedHexes[i];
+                _ownership[state.Coord] = state;
+            }
+
+            SyncGridOwnership();
+            RebuildOverlays();
+        }
+
+        private void SyncGridOwnership()
+        {
+            if (hexGrid == null)
+            {
+                return;
+            }
+
+            foreach (KeyValuePair<HexCoord, HexTileData> entry in hexGrid.Tiles)
+            {
+                entry.Value.IsOwned = false;
+                entry.Value.OwnerId = 0;
+            }
+
+            for (int i = 0; i < _ownedHexes.Count; i++)
+            {
+                NetLandHexState state = _ownedHexes[i];
+                if (hexGrid.Tiles.TryGetValue(state.Coord, out HexTileData tile))
+                {
+                    tile.IsOwned = true;
+                    tile.OwnerId = state.OwnerId;
+                }
+            }
+        }
+
+        private void RebuildOverlays()
+        {
+            DestroyOverlays();
+            if (hexGrid == null || _ownedHexes.Count == 0)
+            {
+                return;
+            }
+
+            var groups = new SortedDictionary<int, List<NetLandHexState>>();
+            for (int i = 0; i < _ownedHexes.Count; i++)
+            {
+                NetLandHexState state = _ownedHexes[i];
+                if (!groups.TryGetValue(state.ColorIndex, out List<NetLandHexState> group))
+                {
+                    group = new List<NetLandHexState>();
+                    groups.Add(state.ColorIndex, group);
+                }
+
+                group.Add(state);
+            }
+
+            _overlayRoot = new GameObject("Net Land Overlays");
+            foreach (KeyValuePair<int, List<NetLandHexState>> entry in groups)
+            {
+                Mesh mesh = BuildOverlayMesh(entry.Value);
+                _overlayMeshes.Add(mesh);
+
+                var overlay = new GameObject($"Owner Colour {entry.Key}");
+                overlay.transform.SetParent(_overlayRoot.transform, false);
+
+                MeshFilter filter = overlay.AddComponent<MeshFilter>();
+                filter.sharedMesh = mesh;
+
+                MeshRenderer renderer = overlay.AddComponent<MeshRenderer>();
+                renderer.sharedMaterial = GetOverlayMaterial(entry.Key);
+                renderer.shadowCastingMode = ShadowCastingMode.Off;
+                renderer.receiveShadows = false;
+            }
+        }
+
+        private Mesh BuildOverlayMesh(List<NetLandHexState> states)
+        {
+            var vertices = new List<Vector3>(states.Count * 7);
+            var triangles = new List<int>(states.Count * 18);
+            float radius = hexGrid.HexRadius * OverlayRadiusScale;
+            float height = HexGridManager.RegionGroundY + OverlayHeightOffset;
+
+            for (int i = 0; i < states.Count; i++)
+            {
+                Vector3 center = hexGrid.HexToWorld(states[i].Coord);
+                center.y = height;
+                int centerIndex = vertices.Count;
+                vertices.Add(center);
+
+                for (int edge = 0; edge < 6; edge++)
+                {
+                    float angle = edge * 60f * Mathf.Deg2Rad;
+                    vertices.Add(new Vector3(
+                        center.x + Mathf.Cos(angle) * radius,
+                        height,
+                        center.z + Mathf.Sin(angle) * radius));
+                }
+
+                for (int edge = 0; edge < 6; edge++)
+                {
+                    int current = centerIndex + 1 + edge;
+                    int next = centerIndex + 1 + ((edge + 1) % 6);
+                    triangles.Add(centerIndex);
+                    triangles.Add(next);
+                    triangles.Add(current);
+                }
+            }
+
+            var mesh = new Mesh
+            {
+                name = "Net Land Hex Overlay"
+            };
+            if (vertices.Count > ushort.MaxValue)
+            {
+                mesh.indexFormat = IndexFormat.UInt32;
+            }
+
+            mesh.SetVertices(vertices);
+            mesh.SetTriangles(triangles, 0);
+            mesh.RecalculateNormals();
+            mesh.RecalculateBounds();
+            return mesh;
+        }
+
+        private Material GetOverlayMaterial(int colorIndex)
+        {
+            if (_overlayMaterials.TryGetValue(colorIndex, out Material existing))
+            {
+                return existing;
+            }
+
+            Shader shader = Shader.Find("Universal Render Pipeline/Unlit")
+                ?? Shader.Find("Universal Render Pipeline/Lit")
+                ?? Shader.Find("Unlit/Color")
+                ?? Shader.Find("Sprites/Default");
+            var material = new Material(shader)
+            {
+                name = $"Net Land Owner {colorIndex}"
+            };
+
+            Color color = GetOwnerColor(colorIndex);
+            color.a = OverlayAlpha;
+            if (material.HasProperty("_BaseColor"))
+            {
+                material.SetColor("_BaseColor", color);
+            }
+
+            if (material.HasProperty("_Color"))
+            {
+                material.SetColor("_Color", color);
+            }
+
+            if (shader.name.StartsWith("Universal Render Pipeline/", StringComparison.Ordinal))
+            {
+                material.SetFloat("_Surface", 1f);
+                material.SetFloat("_Blend", 0f);
+                material.SetFloat("_SrcBlend", (float)BlendMode.SrcAlpha);
+                material.SetFloat("_DstBlend", (float)BlendMode.OneMinusSrcAlpha);
+                material.SetFloat("_ZWrite", 0f);
+                material.SetFloat("_Cull", (float)CullMode.Off);
+                material.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+                material.SetOverrideTag("RenderType", "Transparent");
+                material.renderQueue = (int)RenderQueue.Transparent;
+            }
+
+            _overlayMaterials.Add(colorIndex, material);
+            return material;
+        }
+
+        private void DestroyOverlays()
+        {
+            if (_overlayRoot != null)
+            {
+                _overlayRoot.SetActive(false);
+                DestroyRuntimeObject(_overlayRoot);
+                _overlayRoot = null;
+            }
+
+            for (int i = 0; i < _overlayMeshes.Count; i++)
+            {
+                DestroyRuntimeObject(_overlayMeshes[i]);
+            }
+
+            _overlayMeshes.Clear();
+        }
+
+        private void ResolveGrid()
+        {
+            if (hexGrid == null)
+            {
+                hexGrid = FindAnyObjectByType<HexGridManager>();
+            }
+        }
+
+        private static int PositiveModulo(int value, int modulus)
+        {
+            int result = value % modulus;
+            return result < 0 ? result + modulus : result;
+        }
+
+        private static void DestroyRuntimeObject(UnityEngine.Object value)
+        {
+            if (value == null)
+            {
+                return;
+            }
+
+            if (Application.isPlaying)
+            {
+                Destroy(value);
+            }
+            else
+            {
+                DestroyImmediate(value);
+            }
+        }
+    }
+}

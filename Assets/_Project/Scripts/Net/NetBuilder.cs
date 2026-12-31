@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using Civilization.Building;
 using Civilization.Core;
 using Civilization.Economy;
+using Civilization.World;
 using Unity.Netcode;
 using UnityEngine;
 using UnityEngine.InputSystem;
@@ -64,20 +65,27 @@ namespace Civilization.Net
 
             if (_hasHome || PlacedHomeOwners.Contains(OwnerClientId))
             {
-                Debug.Log("Only one Home is allowed per player.", this);
+                RejectPlacement("you already placed a house.");
                 return;
             }
 
             if (homeDefinition == null || netHomePrefab == null)
             {
-                Debug.LogError("NetBuilder requires a Home definition and a NetHome prefab.", this);
+                RejectPlacement("the server's Home definition or NetHome prefab is missing.", true);
                 return;
             }
 
             NetResourceGatherer gatherer = GetComponent<NetResourceGatherer>();
             if (gatherer == null)
             {
-                Debug.LogError("NetBuilder requires a NetResourceGatherer on the player.", this);
+                RejectPlacement("your player has no resource gatherer on the server.", true);
+                return;
+            }
+
+            NetLandManager landManager = FindAnyObjectByType<NetLandManager>();
+            if (landManager == null)
+            {
+                RejectPlacement("the land manager is not available on the server.", true);
                 return;
             }
 
@@ -89,13 +97,13 @@ namespace Civilization.Net
 
             if (netHomePrefab.GetComponent<NetworkObject>() == null)
             {
-                Debug.LogError("The NetHome prefab requires a NetworkObject component.", this);
+                RejectPlacement("the NetHome prefab has no NetworkObject component.", true);
                 return;
             }
 
             if (!manager.NetworkConfig.Prefabs.Contains(netHomePrefab))
             {
-                Debug.LogError("The NetHome prefab must be registered as a NetworkPrefab.", this);
+                RejectPlacement("the NetHome prefab is not registered as a NetworkPrefab.", true);
                 return;
             }
 
@@ -109,16 +117,29 @@ namespace Civilization.Net
                 return;
             }
 
+            if (!landManager.TryGetHexAt(position, out HexCoord houseHex))
+            {
+                RejectPlacement("the house position is outside the playable hex grid.");
+                return;
+            }
+
+            if (!landManager.CanClaimHexForHouse(OwnerClientId, houseHex, out string landRejection))
+            {
+                RejectPlacement(landRejection);
+                return;
+            }
+
             HomeFootprint footprint = CreateFootprint(position, rotation, homeDefinition.VisualSize);
             if (OverlapsAnyPlacedHome(footprint))
             {
-                Debug.Log("Cannot place a Home: it overlaps another house.", this);
+                RejectPlacement("the house would overlap another house.");
                 return;
             }
 
             if (!gatherer.TrySpend(ItemIds.Wood, BuildPricing.HomeWoodCost))
             {
-                Debug.Log($"Cannot place a Home: {BuildPricing.HomeWoodCost} Wood is required in your bag.", this);
+                RejectPlacement(
+                    $"your bag does not have enough Wood; {BuildPricing.HomeWoodCost} Wood is required.");
                 return;
             }
 
@@ -129,13 +150,45 @@ namespace Civilization.Net
                 rotation: rotation);
             if (homeObject == null)
             {
-                Debug.LogError("Failed to spawn the NetHome prefab after deducting Wood.", this);
+                RejectPlacement("the server failed to spawn the NetHome prefab after deducting Wood.", true);
                 return;
+            }
+
+            if (!landManager.ClaimHexForHouse(OwnerClientId, houseHex, out string claimRejection))
+            {
+                Debug.LogError(
+                    $"House was spawned for player {OwnerClientId}, but claiming hex {houseHex} failed: " +
+                    claimRejection,
+                    this);
             }
 
             _hasHome = true;
             PlacedHomeOwners.Add(OwnerClientId);
             PlacedHomes.Add(footprint);
+        }
+
+        private void RejectPlacement(string reason, bool isConfigurationError = false)
+        {
+            string message = $"House placement rejected for player {OwnerClientId}: {reason}";
+            if (isConfigurationError)
+            {
+                Debug.LogError(message, this);
+            }
+            else
+            {
+                Debug.LogWarning(message, this);
+            }
+
+            NotifyPlacementRejectedRpc(message);
+        }
+
+        [Rpc(SendTo.Owner, InvokePermission = RpcInvokePermission.Server)]
+        private void NotifyPlacementRejectedRpc(string message)
+        {
+            if (!IsServer)
+            {
+                Debug.LogWarning(message, this);
+            }
         }
 
         private Vector3 GetFlatForward()

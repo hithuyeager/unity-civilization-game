@@ -86,6 +86,47 @@ namespace Civilization.Net
             return true;
         }
 
+        /// <summary>
+        /// Atomically spends Gold and Wood from this player's server-owned clan store.
+        /// </summary>
+        public bool TrySpendClanStore(int goldCost, int woodCost, out string failureReason)
+        {
+            failureReason = null;
+            if (!IsServer || _clanStore == null)
+            {
+                failureReason = "the clan store is not available on the server.";
+                return false;
+            }
+
+            if (goldCost < 0 || woodCost < 0)
+            {
+                failureReason = $"the land cost is invalid ({goldCost} Gold and {woodCost} Wood).";
+                return false;
+            }
+
+            int goldIndex = Array.IndexOf(Ids, ItemIds.Gold);
+            int woodIndex = Array.IndexOf(Ids, ItemIds.Wood);
+            if (goldIndex < 0 || woodIndex < 0 ||
+                goldIndex >= _clanStore.Count || woodIndex >= _clanStore.Count)
+            {
+                failureReason = "your clan store is not initialized yet.";
+                return false;
+            }
+
+            int gold = _clanStore[goldIndex];
+            int wood = _clanStore[woodIndex];
+            if (gold < goldCost || wood < woodCost)
+            {
+                failureReason =
+                    $"your clan store has {gold} Gold and {wood} Wood, but {goldCost} Gold and {woodCost} Wood are required.";
+                return false;
+            }
+
+            _clanStore[goldIndex] = gold - goldCost;
+            _clanStore[woodIndex] = wood - woodCost;
+            return true;
+        }
+
         [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
         private void RequestGatherRpc()
         {
