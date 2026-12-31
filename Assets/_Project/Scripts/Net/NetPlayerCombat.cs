@@ -19,6 +19,10 @@ namespace Civilization.Net
         private const float MaxEnergy = 100f;
         private const float BerryEnergyRestore = 20f;
         private const float HealingHerbHealthRestore = 25f;
+        private const float HomeInteractRange = 3.5f;
+        private const float TeleportCastSeconds = 5f;
+        private const float CastMoveTolerance = 0.1f;
+        private const float CastJumpTolerance = 0.08f;
 
         private readonly NetworkVariable<float> _health = new NetworkVariable<float>(
             NetCombatRules.MaxHealth,
@@ -30,12 +34,20 @@ namespace Civilization.Net
             NetworkVariableReadPermission.Everyone,
             NetworkVariableWritePermission.Server);
 
+        private readonly NetworkVariable<float> _teleportCastRemaining = new NetworkVariable<float>(
+            0f,
+            NetworkVariableReadPermission.Everyone,
+            NetworkVariableWritePermission.Server);
+
         private int _comboIndex;
         private float _lastAttackTime = float.NegativeInfinity;
         private float _respawnProtectedUntil = float.NegativeInfinity;
         private Vector3 _initialPosition;
         private bool _hasInitialPosition;
         private NetResourceGatherer _resourceGatherer;
+        private bool _isTeleportCasting;
+        private float _teleportCastEndTime;
+        private Vector3 _teleportCastAnchor;
 
         public float Health => _health.Value;
         public float MaxHealth => NetCombatRules.MaxHealth;
@@ -60,30 +72,161 @@ namespace Civilization.Net
             _respawnProtectedUntil = float.NegativeInfinity;
             _initialPosition = transform.position;
             _hasInitialPosition = true;
+            _isTeleportCasting = false;
+            _teleportCastRemaining.Value = 0f;
         }
 
         private void Update()
         {
+            if (IsSpawned && IsServer)
+            {
+                UpdateTeleportCast();
+            }
+
             if (!IsSpawned || !IsOwner)
             {
                 return;
             }
 
             Keyboard keyboard = Keyboard.current;
-            if (keyboard != null && keyboard.jKey.wasPressedThisFrame)
+            if (keyboard == null)
+            {
+                return;
+            }
+
+            if (keyboard.jKey.wasPressedThisFrame)
             {
                 RequestAttackRpc();
             }
 
-            if (keyboard != null && keyboard.digit1Key.wasPressedThisFrame)
+            if (keyboard.digit1Key.wasPressedThisFrame)
             {
                 RequestEatBerriesRpc();
             }
 
-            if (keyboard != null && keyboard.digit2Key.wasPressedThisFrame)
+            if (keyboard.digit2Key.wasPressedThisFrame)
             {
                 RequestUseHealingHerbRpc();
             }
+
+            if (keyboard.fKey.wasPressedThisFrame)
+            {
+                RequestRestoreAtHomeRpc();
+            }
+
+            if (keyboard.tKey.wasPressedThisFrame)
+            {
+                RequestStartTeleportCastRpc();
+            }
+        }
+
+        [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
+        private void RequestRestoreAtHomeRpc()
+        {
+            if (!IsServer || !IsSpawned || !IsAlive)
+            {
+                return;
+            }
+
+            if (!NetBuilder.TryGetServerHomePlacement(
+                    OwnerClientId,
+                    out Vector3 homePosition,
+                    out _,
+                    out _))
+            {
+                return;
+            }
+
+            Vector3 offset = transform.position - homePosition;
+            offset.y = 0f;
+            if (offset.sqrMagnitude > HomeInteractRange * HomeInteractRange)
+            {
+                return;
+            }
+
+            _health.Value = NetCombatRules.MaxHealth;
+            _energy.Value = MaxEnergy;
+        }
+
+        [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
+        private void RequestStartTeleportCastRpc()
+        {
+            if (!IsServer || !IsSpawned || !IsAlive || _isTeleportCasting)
+            {
+                return;
+            }
+
+            if (!NetBuilder.TryGetServerHomePlacement(
+                    OwnerClientId,
+                    out _,
+                    out _,
+                    out _))
+            {
+                return;
+            }
+
+            _isTeleportCasting = true;
+            _teleportCastEndTime = Time.time + TeleportCastSeconds;
+            _teleportCastAnchor = transform.position;
+            _teleportCastRemaining.Value = TeleportCastSeconds;
+        }
+
+        private void UpdateTeleportCast()
+        {
+            if (!_isTeleportCasting)
+            {
+                return;
+            }
+
+            if (!IsAlive || !NetBuilder.TryGetServerHomePlacement(
+                    OwnerClientId,
+                    out _,
+                    out _,
+                    out _))
+            {
+                CancelTeleportCast();
+                return;
+            }
+
+            Vector3 offset = transform.position - _teleportCastAnchor;
+            float horizontalSqr = offset.x * offset.x + offset.z * offset.z;
+            if (horizontalSqr > CastMoveTolerance * CastMoveTolerance ||
+                Mathf.Abs(offset.y) > CastJumpTolerance)
+            {
+                CancelTeleportCast();
+                return;
+            }
+
+            float remaining = _teleportCastEndTime - Time.time;
+            if (remaining > 0f)
+            {
+                _teleportCastRemaining.Value = remaining;
+                return;
+            }
+
+            _isTeleportCasting = false;
+            _teleportCastRemaining.Value = 0f;
+            Vector3 teleportPosition = ResolveRespawnPosition();
+            transform.position = teleportPosition;
+            if (IsOwner)
+            {
+                TeleportLocal(teleportPosition);
+            }
+            else
+            {
+                TeleportOwnerRpc(teleportPosition);
+            }
+        }
+
+        private void CancelTeleportCast()
+        {
+            if (!_isTeleportCasting)
+            {
+                return;
+            }
+
+            _isTeleportCasting = false;
+            _teleportCastRemaining.Value = 0f;
         }
 
         [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
@@ -161,6 +304,7 @@ namespace Civilization.Net
                 return;
             }
 
+            CancelTeleportCast();
             _health.Value = Mathf.Max(0f, _health.Value - amount);
             if (_health.Value <= 0f)
             {
@@ -255,6 +399,7 @@ namespace Civilization.Net
 
         private void RespawnAtHouse()
         {
+            CancelTeleportCast();
             Vector3 respawnPosition = ResolveRespawnPosition();
             _health.Value = NetCombatRules.MaxHealth;
             _energy.Value = MaxEnergy;
@@ -463,7 +608,8 @@ namespace Civilization.Net
             int resourceCount = NetResourceGatherer.ResourceCount;
             float x = Screen.width - width - 20f;
             float y = 20f;
-            float height = 24f + 44f + resourceCount * rowHeight + 8f;
+            bool showCast = _teleportCastRemaining.Value > 0f;
+            float height = 24f + 44f + (showCast ? 22f : 0f) + resourceCount * rowHeight + 8f;
             GUI.Box(new Rect(x, y, width, height), "Player");
 
             float lineY = y + 24f;
@@ -475,6 +621,13 @@ namespace Civilization.Net
                 new Rect(x + 10f, lineY, width - 20f, 22f),
                 $"Energy: {_energy.Value:0}/{MaxEnergy:0}");
             lineY += 22f;
+            if (showCast)
+            {
+                GUI.Label(
+                    new Rect(x + 10f, lineY, width - 20f, 22f),
+                    $"Teleporting home in {Mathf.CeilToInt(_teleportCastRemaining.Value)}s");
+                lineY += 22f;
+            }
 
             for (int i = 0; i < resourceCount; i++)
             {
