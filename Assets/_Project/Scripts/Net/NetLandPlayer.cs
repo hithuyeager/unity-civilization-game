@@ -29,10 +29,43 @@ namespace Civilization.Net
             }
 
             Keyboard keyboard = Keyboard.current;
-            if (keyboard != null && keyboard.lKey.wasPressedThisFrame)
+            if (keyboard == null)
+            {
+                return;
+            }
+
+            if (keyboard.lKey.wasPressedThisFrame)
             {
                 RequestBuyStandingHexRpc();
             }
+
+            if (keyboard.rKey.wasPressedThisFrame)
+            {
+                RequestRepairNearestRpc();
+            }
+        }
+
+        [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
+        private void RequestRepairNearestRpc()
+        {
+            if (!IsServer || !IsSpawned)
+            {
+                return;
+            }
+
+            NetLandManager manager = FindAnyObjectByType<NetLandManager>();
+            if (manager == null)
+            {
+                return;
+            }
+
+            NetResourceGatherer gatherer = GetComponent<NetResourceGatherer>();
+            if (gatherer == null)
+            {
+                return;
+            }
+
+            manager.TryRepairNearestSegment(OwnerClientId, transform.position, gatherer);
         }
 
         [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]

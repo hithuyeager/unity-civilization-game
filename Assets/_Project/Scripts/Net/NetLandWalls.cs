@@ -104,6 +104,11 @@ namespace Civilization.Net
                 for (int j = 0; j < exposedKeys.Count; j++)
                 {
                     WallEdgeKey key = exposedKeys[j];
+                    if (landManager.TryGetWallHp(ownerId, key, out float hp) && hp <= 0f)
+                    {
+                        continue;
+                    }
+
                     bool isGate = hasGate && key.Equals(gateKey);
                     CreateSegmentObjects(ownerId, key, isGate);
                 }
@@ -134,6 +139,7 @@ namespace Civilization.Net
 
             landManager.LandStateChanged += HandleLandStateChanged;
             landManager.LandStateCleared += HandleLandStateCleared;
+            landManager.WallStateChanged += HandleWallStateChanged;
             _subscribed = true;
         }
 
@@ -148,12 +154,18 @@ namespace Civilization.Net
             {
                 landManager.LandStateChanged -= HandleLandStateChanged;
                 landManager.LandStateCleared -= HandleLandStateCleared;
+                landManager.WallStateChanged -= HandleWallStateChanged;
             }
 
             _subscribed = false;
         }
 
         private void HandleLandStateChanged()
+        {
+            Rebuild();
+        }
+
+        private void HandleWallStateChanged()
         {
             Rebuild();
         }

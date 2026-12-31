@@ -418,10 +418,19 @@ namespace Civilization.Net
                 (nearestMonster.transform.position - transform.position).sqrMagnitude))
             {
                 nearestPlayer.ApplyDamage(damage);
+                return;
             }
-            else if (nearestMonster != null)
+
+            if (nearestMonster != null)
             {
                 nearestMonster.TakeDamage(damage, OwnerClientId);
+                return;
+            }
+
+            NetLandManager landManager = FindAnyObjectByType<NetLandManager>();
+            if (landManager != null)
+            {
+                landManager.TryDamageNearestEnemyWall(OwnerClientId, transform.position, transform.forward, damage);
             }
         }
 

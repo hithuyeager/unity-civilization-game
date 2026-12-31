@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using Civilization.Core;
 using Civilization.Economy;
 using Civilization.World;
 using Unity.Netcode;
@@ -155,6 +156,63 @@ namespace Civilization.Net
     }
 
     /// <summary>
+    /// One server-owned perimeter wall or gate segment's HP, replicated to every client.
+    /// </summary>
+    public struct NetLandWallState : INetworkSerializable, IEquatable<NetLandWallState>
+    {
+        public ulong OwnerId;
+        public int Q;
+        public int R;
+        public int EdgeIndex;
+        public float Hp;
+        public bool IsGate;
+
+        public NetLandWallState(ulong ownerId, HexCoord coord, int edgeIndex, float hp, bool isGate)
+        {
+            OwnerId = ownerId;
+            Q = coord.q;
+            R = coord.r;
+            EdgeIndex = edgeIndex;
+            Hp = hp;
+            IsGate = isGate;
+        }
+
+        public HexCoord Coord => new HexCoord(Q, R);
+        public WallEdgeKey Key => new WallEdgeKey(Coord, EdgeIndex);
+
+        public void NetworkSerialize<T>(BufferSerializer<T> serializer)
+            where T : IReaderWriter
+        {
+            serializer.SerializeValue(ref OwnerId);
+            serializer.SerializeValue(ref Q);
+            serializer.SerializeValue(ref R);
+            serializer.SerializeValue(ref EdgeIndex);
+            serializer.SerializeValue(ref Hp);
+            serializer.SerializeValue(ref IsGate);
+        }
+
+        public bool Equals(NetLandWallState other)
+        {
+            return OwnerId == other.OwnerId &&
+                   Q == other.Q &&
+                   R == other.R &&
+                   EdgeIndex == other.EdgeIndex &&
+                   Hp.Equals(other.Hp) &&
+                   IsGate == other.IsGate;
+        }
+
+        public override bool Equals(object obj)
+        {
+            return obj is NetLandWallState other && Equals(other);
+        }
+
+        public override int GetHashCode()
+        {
+            return HashCode.Combine(OwnerId, Q, R, EdgeIndex, Hp, IsGate);
+        }
+    }
+
+    /// <summary>
     /// Server-authoritative per-player hex ownership with replicated owner-coloured overlays.
     /// </summary>
     [DisallowMultipleComponent]
@@ -197,13 +255,19 @@ namespace Civilization.Net
         [SerializeField] private HexGridManager hexGrid;
         [SerializeField, Min(0)] private int goldCost = DefaultGoldCost;
         [SerializeField, Min(0)] private int woodCost = DefaultWoodCost;
+        [SerializeField, Min(1f)] private float wallMaxHp = 100f;
+        [SerializeField, Min(1f)] private float gateMaxHp = 150f;
+        [SerializeField, Min(0)] private int repairWoodCost = 5;
+        [SerializeField, Min(0.1f)] private float repairRange = 3.5f;
 
         private NetworkList<NetLandHexState> _ownedHexes;
         private NetworkList<NetLandGateState> _gateStates;
         private NetworkList<NetLandHouseState> _houseStates;
+        private NetworkList<NetLandWallState> _wallStates;
         private readonly Dictionary<HexCoord, NetLandHexState> _ownership = new();
         private readonly Dictionary<ulong, WallEdgeKey> _gateKeys = new();
         private readonly Dictionary<ulong, HexCoord> _houseCenters = new();
+        private readonly Dictionary<ulong, Dictionary<WallEdgeKey, NetLandWallState>> _wallStatesByOwner = new();
         private readonly HashSet<ulong> _warnedNoGateOwners = new();
         private readonly Dictionary<int, Material> _overlayMaterials = new();
         private readonly Dictionary<int, Material> _zoneMaterials = new();
@@ -211,9 +275,11 @@ namespace Civilization.Net
         private GameObject _overlayRoot;
         private GameObject _zoneRoot;
         private bool _suppressGateRefresh;
+        private bool _suppressWallRefresh;
 
         public event Action LandStateChanged;
         public event Action LandStateCleared;
+        public event Action WallStateChanged;
 
         public int GoldCost => goldCost;
         public int WoodCost => woodCost;
@@ -229,6 +295,10 @@ namespace Civilization.Net
                 NetworkVariableReadPermission.Everyone,
                 NetworkVariableWritePermission.Server);
             _houseStates = new NetworkList<NetLandHouseState>(
+                default,
+                NetworkVariableReadPermission.Everyone,
+                NetworkVariableWritePermission.Server);
+            _wallStates = new NetworkList<NetLandWallState>(
                 default,
                 NetworkVariableReadPermission.Everyone,
                 NetworkVariableWritePermission.Server);
@@ -254,13 +324,20 @@ namespace Civilization.Net
                 {
                     _houseStates.Clear();
                 }
+
+                if (_wallStates.Count > 0)
+                {
+                    _wallStates.Clear();
+                }
             }
 
             _ownedHexes.OnListChanged += HandleOwnedHexesChanged;
             _gateStates.OnListChanged += HandleGateStatesChanged;
             _houseStates.OnListChanged += HandleHouseStatesChanged;
+            _wallStates.OnListChanged += HandleWallStatesChanged;
             _warnedNoGateOwners.Clear();
             RefreshHouseStates();
+            RefreshWallStates();
             RefreshState();
             RebuildZoneOutlines();
         }
@@ -282,10 +359,16 @@ namespace Civilization.Net
                 _houseStates.OnListChanged -= HandleHouseStatesChanged;
             }
 
+            if (_wallStates != null)
+            {
+                _wallStates.OnListChanged -= HandleWallStatesChanged;
+            }
+
             LandStateCleared?.Invoke();
             _ownership.Clear();
             _gateKeys.Clear();
             _houseCenters.Clear();
+            _wallStatesByOwner.Clear();
             _warnedNoGateOwners.Clear();
             DestroyOverlays();
             DestroyZoneOutlines();
@@ -537,6 +620,185 @@ namespace Civilization.Net
         }
 
         /// <summary>
+        /// Gets the replicated HP of one owner's perimeter wall or gate segment.
+        /// </summary>
+        public bool TryGetWallHp(ulong ownerId, WallEdgeKey key, out float hp)
+        {
+            if (_wallStatesByOwner.TryGetValue(ownerId, out Dictionary<WallEdgeKey, NetLandWallState> ownerStates) &&
+                ownerStates.TryGetValue(key, out NetLandWallState state))
+            {
+                hp = state.Hp;
+                return true;
+            }
+
+            hp = 0f;
+            return false;
+        }
+
+        /// <summary>
+        /// Server-only: damages one intact owner segment, destroying it at zero HP.
+        /// </summary>
+        public bool DamageSegment(ulong ownerId, WallEdgeKey key, float amount)
+        {
+            if (!IsServer || !IsSpawned || !key.IsNormalized ||
+                !PerimeterDefenseRules.IsValidDamageAmount(amount))
+            {
+                return false;
+            }
+
+            int index = FindWallStateIndex(ownerId, key);
+            if (index < 0)
+            {
+                return false;
+            }
+
+            NetLandWallState state = _wallStates[index];
+            if (state.Hp <= 0f)
+            {
+                return false;
+            }
+
+            state.Hp = PerimeterDefenseRules.CalculateHpAfterDamage(state.Hp, amount);
+            if (state.Hp <= 0f)
+            {
+                state.Hp = 0f;
+            }
+
+            _wallStates.Set(index, state, true);
+            return true;
+        }
+
+        /// <summary>
+        /// Server-only: repairs the owner's nearest damaged or destroyed segment in range for Wood from their bag.
+        /// </summary>
+        public bool TryRepairNearestSegment(ulong ownerId, Vector3 position, NetResourceGatherer gatherer)
+        {
+            if (!IsServer || !IsSpawned || hexGrid == null)
+            {
+                return false;
+            }
+
+            if (gatherer == null || !gatherer.IsSpawned || gatherer.OwnerClientId != ownerId)
+            {
+                return false;
+            }
+
+            var segments = new List<PerimeterSegmentState>();
+            BuildOwnerSegmentStates(ownerId, segments);
+            if (!PerimeterDefenseRules.TrySelectNearestRepair(
+                    position,
+                    repairRange,
+                    segments,
+                    wallMaxHp,
+                    gateMaxHp,
+                    out PerimeterSegmentState best))
+            {
+                return false;
+            }
+
+            int index = FindWallStateIndex(ownerId, best.Key);
+            if (index < 0)
+            {
+                return false;
+            }
+
+            if (repairWoodCost > 0 && !gatherer.TrySpend(ItemIds.Wood, repairWoodCost))
+            {
+                Debug.LogWarning($"Not enough Wood to repair. Required: {repairWoodCost}.", this);
+                return false;
+            }
+
+            NetLandWallState state = _wallStates[index];
+            state.IsGate = best.IsGate;
+            state.Hp = PerimeterDefenseRules.GetMaxHp(state.IsGate, wallMaxHp, gateMaxHp);
+            _wallStates.Set(index, state, true);
+            return true;
+        }
+
+        /// <summary>
+        /// Server-only: damages the nearest intact segment owned by another player in melee range.
+        /// </summary>
+        public bool TryDamageNearestEnemyWall(ulong attackerId, Vector3 origin, Vector3 forward, float amount)
+        {
+            if (!IsServer || !IsSpawned || hexGrid == null ||
+                !PerimeterDefenseRules.IsValidDamageAmount(amount))
+            {
+                return false;
+            }
+
+            HashSet<HexCoord> outsideHexes =
+                LandPurchaseRules.FindOutsideHexes(hexGrid.Tiles, hexGrid.NeighborDirections);
+            var owners = new List<ulong>();
+            CopyOwnerIds(owners);
+            owners.Sort();
+
+            bool found = false;
+            ulong bestOwner = 0;
+            WallEdgeKey bestKey = default;
+            float bestDistanceSquared = NetCombatRules.AttackRange * NetCombatRules.AttackRange;
+            var exposedKeys = new List<WallEdgeKey>();
+            var validGateKeys = new HashSet<WallEdgeKey>();
+            for (int i = 0; i < owners.Count; i++)
+            {
+                ulong ownerId = owners[i];
+                if (ownerId == attackerId)
+                {
+                    continue;
+                }
+
+                NetLandWallRules.BuildOwnerPerimeter(
+                    hexGrid.Tiles,
+                    hexGrid.NeighborDirections,
+                    ownerId,
+                    outsideHexes,
+                    exposedKeys,
+                    validGateKeys);
+                for (int j = 0; j < exposedKeys.Count; j++)
+                {
+                    WallEdgeKey key = exposedKeys[j];
+                    if (!TryGetWallHp(ownerId, key, out float hp) || hp <= 0f)
+                    {
+                        continue;
+                    }
+
+                    TerritoryGeometry.GetHexEdgeGeometry(
+                        hexGrid.HexToWorld(key.Hex),
+                        hexGrid.HexRadius,
+                        key.EdgeIndex,
+                        out Vector3 start,
+                        out Vector3 end,
+                        out _,
+                        out _);
+                    Vector3 target = TerritoryGeometry.ClosestPointOnSegmentXZ(origin, start, end);
+                    Vector3 toTarget = target - origin;
+                    toTarget.y = 0f;
+                    float distanceSquared = toTarget.sqrMagnitude;
+                    if (distanceSquared > bestDistanceSquared)
+                    {
+                        continue;
+                    }
+
+                    if (!IsInFront(forward, toTarget))
+                    {
+                        continue;
+                    }
+
+                    if (found && distanceSquared >= bestDistanceSquared)
+                    {
+                        continue;
+                    }
+
+                    found = true;
+                    bestOwner = ownerId;
+                    bestKey = key;
+                    bestDistanceSquared = distanceSquared;
+                }
+            }
+
+            return found && DamageSegment(bestOwner, bestKey, amount);
+        }
+
+        /// <summary>
         /// Gets the palette colour used for a server-assigned colour slot.
         /// </summary>
         public static Color GetOwnerColor(int colorIndex)
@@ -622,6 +884,7 @@ namespace Civilization.Net
             if (IsServer)
             {
                 ServerRebuildGates();
+                ServerRebuildWallStates();
             }
         }
 
@@ -639,6 +902,43 @@ namespace Civilization.Net
         {
             RefreshHouseStates();
             RebuildZoneOutlines();
+        }
+
+        private void HandleWallStatesChanged(NetworkListEvent<NetLandWallState> changeEvent)
+        {
+            if (_suppressWallRefresh)
+            {
+                return;
+            }
+
+            RefreshWallStates();
+            WallStateChanged?.Invoke();
+        }
+
+        private void RefreshWallStates()
+        {
+            _wallStatesByOwner.Clear();
+            if (_wallStates == null)
+            {
+                return;
+            }
+
+            for (int i = 0; i < _wallStates.Count; i++)
+            {
+                NetLandWallState state = _wallStates[i];
+                if (!state.Key.IsNormalized)
+                {
+                    continue;
+                }
+
+                if (!_wallStatesByOwner.TryGetValue(state.OwnerId, out Dictionary<WallEdgeKey, NetLandWallState> ownerStates))
+                {
+                    ownerStates = new Dictionary<WallEdgeKey, NetLandWallState>();
+                    _wallStatesByOwner[state.OwnerId] = ownerStates;
+                }
+
+                ownerStates[state.Key] = state;
+            }
         }
 
         private void RefreshHouseStates()
@@ -799,6 +1099,188 @@ namespace Civilization.Net
             }
 
             return -1;
+        }
+
+        private int FindWallStateIndex(ulong ownerId, WallEdgeKey key)
+        {
+            if (_wallStates == null)
+            {
+                return -1;
+            }
+
+            for (int i = 0; i < _wallStates.Count; i++)
+            {
+                NetLandWallState state = _wallStates[i];
+                if (state.OwnerId == ownerId &&
+                    state.Q == key.Hex.q &&
+                    state.R == key.Hex.r &&
+                    state.EdgeIndex == key.EdgeIndex)
+                {
+                    return i;
+                }
+            }
+
+            return -1;
+        }
+
+        private void BuildOwnerSegmentStates(ulong ownerId, List<PerimeterSegmentState> segments)
+        {
+            segments.Clear();
+            if (hexGrid == null)
+            {
+                return;
+            }
+
+            HashSet<HexCoord> outsideHexes =
+                LandPurchaseRules.FindOutsideHexes(hexGrid.Tiles, hexGrid.NeighborDirections);
+            var exposedKeys = new List<WallEdgeKey>();
+            var validGateKeys = new HashSet<WallEdgeKey>();
+            NetLandWallRules.BuildOwnerPerimeter(
+                hexGrid.Tiles,
+                hexGrid.NeighborDirections,
+                ownerId,
+                outsideHexes,
+                exposedKeys,
+                validGateKeys);
+            bool hasGate = TryGetGateKey(ownerId, out WallEdgeKey gateKey);
+            for (int i = 0; i < exposedKeys.Count; i++)
+            {
+                WallEdgeKey key = exposedKeys[i];
+                bool isGate = hasGate && key.Equals(gateKey);
+                float maxHp = PerimeterDefenseRules.GetMaxHp(isGate, wallMaxHp, gateMaxHp);
+                float hp = TryGetWallHp(ownerId, key, out float storedHp) ? storedHp : maxHp;
+                TerritoryGeometry.GetHexEdgeGeometry(
+                    hexGrid.HexToWorld(key.Hex),
+                    hexGrid.HexRadius,
+                    key.EdgeIndex,
+                    out Vector3 start,
+                    out Vector3 end,
+                    out Vector3 midpoint,
+                    out Vector3 outward);
+                segments.Add(new PerimeterSegmentState
+                {
+                    Key = key,
+                    IsGate = isGate,
+                    Hp = hp,
+                    Start = start,
+                    End = end,
+                    Midpoint = midpoint,
+                    Outward = outward
+                });
+            }
+        }
+
+        private void ServerRebuildWallStates()
+        {
+            if (!IsServer || !IsSpawned || hexGrid == null || _wallStates == null)
+            {
+                return;
+            }
+
+            HashSet<HexCoord> outsideHexes =
+                LandPurchaseRules.FindOutsideHexes(hexGrid.Tiles, hexGrid.NeighborDirections);
+            var owners = new List<ulong>();
+            CopyOwnerIds(owners);
+            owners.Sort();
+
+            var desired = new List<NetLandWallState>();
+            var desiredKeys = new HashSet<(ulong OwnerId, WallEdgeKey Key)>();
+            var exposedKeys = new List<WallEdgeKey>();
+            var validGateKeys = new HashSet<WallEdgeKey>();
+            for (int i = 0; i < owners.Count; i++)
+            {
+                ulong ownerId = owners[i];
+                NetLandWallRules.BuildOwnerPerimeter(
+                    hexGrid.Tiles,
+                    hexGrid.NeighborDirections,
+                    ownerId,
+                    outsideHexes,
+                    exposedKeys,
+                    validGateKeys);
+                bool hasGate = TryGetGateKey(ownerId, out WallEdgeKey gateKey);
+                _wallStatesByOwner.TryGetValue(
+                    ownerId,
+                    out Dictionary<WallEdgeKey, NetLandWallState> existingStates);
+                for (int j = 0; j < exposedKeys.Count; j++)
+                {
+                    WallEdgeKey key = exposedKeys[j];
+                    bool isGate = hasGate && key.Equals(gateKey);
+                    float maxHp = PerimeterDefenseRules.GetMaxHp(isGate, wallMaxHp, gateMaxHp);
+                    float hp = maxHp;
+                    if (existingStates != null &&
+                        existingStates.TryGetValue(key, out NetLandWallState oldState))
+                    {
+                        hp = PerimeterDefenseRules.GetRestoredHp(
+                            oldState.Hp,
+                            oldState.IsGate,
+                            isGate,
+                            wallMaxHp,
+                            gateMaxHp,
+                            maxHp);
+                    }
+
+                    desired.Add(new NetLandWallState(ownerId, key.Hex, key.EdgeIndex, hp, isGate));
+                    desiredKeys.Add((ownerId, key));
+                }
+            }
+
+            bool changed = false;
+            _suppressWallRefresh = true;
+            try
+            {
+                for (int i = _wallStates.Count - 1; i >= 0; i--)
+                {
+                    NetLandWallState state = _wallStates[i];
+                    if (!desiredKeys.Contains((state.OwnerId, state.Key)))
+                    {
+                        _wallStates.RemoveAt(i);
+                        changed = true;
+                    }
+                }
+
+                for (int i = 0; i < desired.Count; i++)
+                {
+                    NetLandWallState next = desired[i];
+                    int index = FindWallStateIndex(next.OwnerId, next.Key);
+                    if (index < 0)
+                    {
+                        _wallStates.Add(next);
+                        changed = true;
+                    }
+                    else if (!_wallStates[index].Equals(next))
+                    {
+                        _wallStates.Set(index, next, true);
+                        changed = true;
+                    }
+                }
+            }
+            finally
+            {
+                _suppressWallRefresh = false;
+            }
+
+            if (changed)
+            {
+                RefreshWallStates();
+                WallStateChanged?.Invoke();
+            }
+        }
+
+        private static bool IsInFront(Vector3 forward, Vector3 toTarget)
+        {
+            toTarget.y = 0f;
+            if (toTarget.sqrMagnitude <= 0.0001f)
+            {
+                return true;
+            }
+
+            forward.y = 0f;
+            if (forward.sqrMagnitude <= 0.0001f)
+            {
+                return true;
+            }
+
+            return Vector3.Dot(forward.normalized, toTarget.normalized) > NetCombatRules.AttackFacingDotMin;
         }
 
         private void SyncGridOwnership()
