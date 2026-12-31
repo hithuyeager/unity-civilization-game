@@ -29,6 +29,29 @@ namespace Civilization.Net
         private const float HorseCaptureSuccessChance = 0.7f;
         private const float CaptureMessageSeconds = 3f;
         private const float ClanMessageSeconds = 4f;
+        private const float ActionMessageSeconds = 4f;
+
+        private static readonly string[] HelpKeyLines =
+        {
+            "W/A/S/D - Move",
+            "E - Gather resource",
+            "M - Deposit bag to clan store",
+            "O - Withdraw clan store to bag",
+            "J - Attack",
+            "1 - Eat berries",
+            "2 - Use healing herb",
+            "F - Restore at Home / Attack",
+            "T - Teleport Home",
+            "C - Capture wild monster",
+            "B - Place Home",
+            "N - Place NPC house",
+            "K - Cycle NPC gather resource",
+            "G - Place Stable",
+            "L - Buy standing hex",
+            "R - Repair nearest wall",
+            "U - Upgrade clan",
+            "H - Toggle help panel"
+        };
 
         private readonly NetworkList<int> _capturedSpecies = new NetworkList<int>(
             default,
@@ -39,6 +62,10 @@ namespace Civilization.Net
         private float _captureMessageUntil;
         private string _clanMessage;
         private float _clanMessageUntil;
+        private string _lastActionMessage;
+        private float _lastActionMessageUntil;
+        private bool _showHelpPanel = true;
+        private GUIStyle _helpMessageStyle;
 
         private readonly NetworkVariable<float> _health = new NetworkVariable<float>(
             NetCombatRules.MaxHealth,
@@ -118,6 +145,8 @@ namespace Civilization.Net
         {
             _clanMessage = message;
             _clanMessageUntil = Time.time + ClanMessageSeconds;
+            _lastActionMessage = message;
+            _lastActionMessageUntil = Time.time + ActionMessageSeconds;
         }
 
         public override void OnNetworkSpawn()
@@ -189,6 +218,11 @@ namespace Civilization.Net
             if (keyboard.cKey.wasPressedThisFrame)
             {
                 RequestCaptureWildMonsterRpc();
+            }
+
+            if (keyboard.hKey.wasPressedThisFrame)
+            {
+                _showHelpPanel = !_showHelpPanel;
             }
         }
 
@@ -324,6 +358,8 @@ namespace Civilization.Net
         {
             _captureMessage = message;
             _captureMessageUntil = Time.time + CaptureMessageSeconds;
+            _lastActionMessage = message;
+            _lastActionMessageUntil = Time.time + ActionMessageSeconds;
         }
 
         [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
@@ -885,6 +921,125 @@ namespace Civilization.Net
                     new Rect(x + 10f, lineY, width - 20f, rowHeight),
                     $"{itemId}  bag: {bag}  clan: {clan}");
                 lineY += rowHeight;
+            }
+
+            if (!_showHelpPanel)
+            {
+                return;
+            }
+
+            const float panelWidth = 320f;
+            const float panelRowHeight = 20f;
+            bool showLastAction = !string.IsNullOrEmpty(_lastActionMessage) &&
+                                  Time.time < _lastActionMessageUntil;
+            NetLandManager landManager = FindAnyObjectByType<NetLandManager>();
+            bool homePlaced = landManager != null &&
+                              landManager.CountOwnedBy(OwnerClientId) > 0;
+            List<Vector3> npcHousePositions = new List<Vector3>();
+            List<string> gatherResources = new List<string>();
+            NetNpc[] npcs = FindObjectsByType<NetNpc>(FindObjectsInactive.Exclude);
+            for (int i = 0; i < npcs.Length; i++)
+            {
+                NetNpc npc = npcs[i];
+                if (npc == null || !npc.IsSpawned || npc.OwnerId.Value != OwnerClientId)
+                {
+                    continue;
+                }
+
+                Vector3 housePosition = npc.HomePosition.Value;
+                bool knownHouse = false;
+                for (int j = 0; j < npcHousePositions.Count; j++)
+                {
+                    if ((npcHousePositions[j] - housePosition).sqrMagnitude < 0.0001f)
+                    {
+                        knownHouse = true;
+                        break;
+                    }
+                }
+
+                if (!knownHouse)
+                {
+                    npcHousePositions.Add(housePosition);
+                }
+
+                if (!npc.IsFemale.Value)
+                {
+                    continue;
+                }
+
+                string resourceName =
+                    NpcHouseGatherResources.GetDisplayName(npc.GatherItemId.Value.ToString());
+                if (!gatherResources.Contains(resourceName))
+                {
+                    gatherResources.Add(resourceName);
+                }
+            }
+
+            string gatherResource = gatherResources.Count > 0
+                ? string.Join(", ", gatherResources)
+                : "None";
+            float panelHeight = 24f + 22f + HelpKeyLines.Length * panelRowHeight + 10f + 22f +
+                                8 * panelRowHeight + (showLastAction ? 40f : 0f) + 8f;
+            float panelX = x - panelWidth - 10f;
+            float panelY = 20f;
+            GUI.Box(new Rect(panelX, panelY, panelWidth, panelHeight), "Help & Status");
+            float panelLineY = panelY + 24f;
+            GUI.Label(new Rect(panelX + 10f, panelLineY, panelWidth - 20f, 22f), "Keys");
+            panelLineY += 22f;
+            for (int i = 0; i < HelpKeyLines.Length; i++)
+            {
+                GUI.Label(
+                    new Rect(panelX + 10f, panelLineY, panelWidth - 20f, panelRowHeight),
+                    HelpKeyLines[i]);
+                panelLineY += panelRowHeight;
+            }
+
+            panelLineY += 10f;
+            GUI.Label(new Rect(panelX + 10f, panelLineY, panelWidth - 20f, 22f), "Status");
+            panelLineY += 22f;
+            GUI.Label(
+                new Rect(panelX + 10f, panelLineY, panelWidth - 20f, panelRowHeight),
+                $"Health: {_health.Value:0}/{MaxHealth:0}");
+            panelLineY += panelRowHeight;
+            GUI.Label(
+                new Rect(panelX + 10f, panelLineY, panelWidth - 20f, panelRowHeight),
+                $"Energy: {_energy.Value:0}/{MaxEnergy:0}");
+            panelLineY += panelRowHeight;
+            GUI.Label(
+                new Rect(panelX + 10f, panelLineY, panelWidth - 20f, panelRowHeight),
+                $"Clan Level: {clanLevel}");
+            panelLineY += panelRowHeight;
+            GUI.Label(
+                new Rect(panelX + 10f, panelLineY, panelWidth - 20f, panelRowHeight),
+                $"Captured monsters: {_capturedSpecies.Count}");
+            panelLineY += panelRowHeight;
+            GUI.Label(
+                new Rect(panelX + 10f, panelLineY, panelWidth - 20f, panelRowHeight),
+                $"Horses: {ownedHorses}");
+            panelLineY += panelRowHeight;
+            GUI.Label(
+                new Rect(panelX + 10f, panelLineY, panelWidth - 20f, panelRowHeight),
+                $"Home placed: {(homePlaced ? "Yes" : "No")}");
+            panelLineY += panelRowHeight;
+            GUI.Label(
+                new Rect(panelX + 10f, panelLineY, panelWidth - 20f, panelRowHeight),
+                $"NPC houses: {npcHousePositions.Count}");
+            panelLineY += panelRowHeight;
+            GUI.Label(
+                new Rect(panelX + 10f, panelLineY, panelWidth - 20f, panelRowHeight),
+                $"Gather resource: {gatherResource}");
+            panelLineY += panelRowHeight;
+            if (showLastAction)
+            {
+                if (_helpMessageStyle == null)
+                {
+                    _helpMessageStyle = new GUIStyle(GUI.skin.label) { wordWrap = true };
+                }
+
+                GUI.Label(
+                    new Rect(panelX + 10f, panelLineY, panelWidth - 20f, 40f),
+                    _lastActionMessage,
+                    _helpMessageStyle);
             }
         }
     }
