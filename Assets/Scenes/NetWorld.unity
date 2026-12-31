@@ -1080,6 +1080,7 @@ GameObject:
   - component: {fileID: 1333096935}
   - component: {fileID: 1333096934}
   - component: {fileID: 1333096936}
+  - component: {fileID: 1333096937}
   m_Layer: 0
   m_Name: NetLandManager
   m_TagString: Untagged
@@ -1149,6 +1150,21 @@ MonoBehaviour:
   hexGrid: {fileID: 1486251847}
   goldCost: 0
   woodCost: 10
+--- !u!114 &1333096937
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1333096933}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 46892afb3dd981642b5e19dc6c1a4fce, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Project.Gameplay::Civilization.Net.NetLandWalls
+  landManager: {fileID: 1333096936}
+  hexGrid: {fileID: 1486251847}
+  wallDefinition: {fileID: 11400000, guid: 8ca200a054de4d31b68e6038b96c189c, type: 2}
 --- !u!1 &1486251846
 GameObject:
   m_ObjectHideFlags: 0

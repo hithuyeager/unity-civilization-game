@@ -57,6 +57,56 @@ namespace Civilization.Net
     }
 
     /// <summary>
+    /// One server-selected perimeter gate edge per land owner, replicated to every client.
+    /// </summary>
+    public struct NetLandGateState : INetworkSerializable, IEquatable<NetLandGateState>
+    {
+        public ulong OwnerId;
+        public int Q;
+        public int R;
+        public int EdgeIndex;
+
+        public NetLandGateState(ulong ownerId, HexCoord coord, int edgeIndex)
+        {
+            OwnerId = ownerId;
+            Q = coord.q;
+            R = coord.r;
+            EdgeIndex = edgeIndex;
+        }
+
+        public HexCoord Coord => new HexCoord(Q, R);
+
+        public WallEdgeKey Key => new WallEdgeKey(Coord, EdgeIndex);
+
+        public void NetworkSerialize<T>(BufferSerializer<T> serializer)
+            where T : IReaderWriter
+        {
+            serializer.SerializeValue(ref OwnerId);
+            serializer.SerializeValue(ref Q);
+            serializer.SerializeValue(ref R);
+            serializer.SerializeValue(ref EdgeIndex);
+        }
+
+        public bool Equals(NetLandGateState other)
+        {
+            return OwnerId == other.OwnerId &&
+                   Q == other.Q &&
+                   R == other.R &&
+                   EdgeIndex == other.EdgeIndex;
+        }
+
+        public override bool Equals(object obj)
+        {
+            return obj is NetLandGateState other && Equals(other);
+        }
+
+        public override int GetHashCode()
+        {
+            return HashCode.Combine(OwnerId, Q, R, EdgeIndex);
+        }
+    }
+
+    /// <summary>
     /// Server-authoritative per-player hex ownership with replicated owner-coloured overlays.
     /// </summary>
     [DisallowMultipleComponent]
@@ -99,10 +149,17 @@ namespace Civilization.Net
         [SerializeField, Min(0)] private int woodCost = DefaultWoodCost;
 
         private NetworkList<NetLandHexState> _ownedHexes;
+        private NetworkList<NetLandGateState> _gateStates;
         private readonly Dictionary<HexCoord, NetLandHexState> _ownership = new();
+        private readonly Dictionary<ulong, WallEdgeKey> _gateKeys = new();
+        private readonly HashSet<ulong> _warnedNoGateOwners = new();
         private readonly Dictionary<int, Material> _overlayMaterials = new();
         private readonly List<Mesh> _overlayMeshes = new();
         private GameObject _overlayRoot;
+        private bool _suppressGateRefresh;
+
+        public event Action LandStateChanged;
+        public event Action LandStateCleared;
 
         public int GoldCost => goldCost;
         public int WoodCost => woodCost;
@@ -113,18 +170,32 @@ namespace Civilization.Net
                 default,
                 NetworkVariableReadPermission.Everyone,
                 NetworkVariableWritePermission.Server);
+            _gateStates = new NetworkList<NetLandGateState>(
+                default,
+                NetworkVariableReadPermission.Everyone,
+                NetworkVariableWritePermission.Server);
             ResolveGrid();
         }
 
         public override void OnNetworkSpawn()
         {
             ResolveGrid();
-            if (IsServer && _ownedHexes.Count > 0)
+            if (IsServer)
             {
-                _ownedHexes.Clear();
+                if (_ownedHexes.Count > 0)
+                {
+                    _ownedHexes.Clear();
+                }
+
+                if (_gateStates.Count > 0)
+                {
+                    _gateStates.Clear();
+                }
             }
 
             _ownedHexes.OnListChanged += HandleOwnedHexesChanged;
+            _gateStates.OnListChanged += HandleGateStatesChanged;
+            _warnedNoGateOwners.Clear();
             RefreshState();
         }
 
@@ -135,7 +206,15 @@ namespace Civilization.Net
                 _ownedHexes.OnListChanged -= HandleOwnedHexesChanged;
             }
 
+            if (_gateStates != null)
+            {
+                _gateStates.OnListChanged -= HandleGateStatesChanged;
+            }
+
+            LandStateCleared?.Invoke();
             _ownership.Clear();
+            _gateKeys.Clear();
+            _warnedNoGateOwners.Clear();
             DestroyOverlays();
         }
 
@@ -319,6 +398,47 @@ namespace Civilization.Net
         }
 
         /// <summary>
+        /// Copies all land owner ids currently present in replicated ownership.
+        /// </summary>
+        public void CopyOwnerIds(List<ulong> owners)
+        {
+            if (owners == null)
+            {
+                return;
+            }
+
+            owners.Clear();
+            if (_ownedHexes == null)
+            {
+                return;
+            }
+
+            var seen = new HashSet<ulong>();
+            for (int i = 0; i < _ownedHexes.Count; i++)
+            {
+                ulong ownerId = _ownedHexes[i].OwnerId;
+                if (seen.Add(ownerId))
+                {
+                    owners.Add(ownerId);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Gets the replicated gate edge selected for one owner, if any.
+        /// </summary>
+        public bool TryGetGateKey(ulong ownerId, out WallEdgeKey gateKey)
+        {
+            if (_gateKeys.TryGetValue(ownerId, out gateKey))
+            {
+                return true;
+            }
+
+            gateKey = default;
+            return false;
+        }
+
+        /// <summary>
         /// Gets the palette colour used for a server-assigned colour slot.
         /// </summary>
         public static Color GetOwnerColor(int colorIndex)
@@ -377,6 +497,20 @@ namespace Civilization.Net
         private void HandleOwnedHexesChanged(NetworkListEvent<NetLandHexState> changeEvent)
         {
             RefreshState();
+            if (IsServer)
+            {
+                ServerRebuildGates();
+            }
+        }
+
+        private void HandleGateStatesChanged(NetworkListEvent<NetLandGateState> changeEvent)
+        {
+            if (_suppressGateRefresh)
+            {
+                return;
+            }
+
+            RefreshState();
         }
 
         private void RefreshState()
@@ -389,8 +523,139 @@ namespace Civilization.Net
                 _ownership[state.Coord] = state;
             }
 
+            _gateKeys.Clear();
+            for (int i = 0; i < _gateStates.Count; i++)
+            {
+                NetLandGateState gateState = _gateStates[i];
+                if (gateState.EdgeIndex < 0 || gateState.EdgeIndex >= WallEdgeKey.EdgeCount)
+                {
+                    continue;
+                }
+
+                _gateKeys[gateState.OwnerId] = gateState.Key;
+            }
+
             SyncGridOwnership();
             RebuildOverlays();
+            LandStateChanged?.Invoke();
+        }
+
+        private void ServerRebuildGates()
+        {
+            if (!IsServer || hexGrid == null)
+            {
+                return;
+            }
+
+            HashSet<HexCoord> outsideHexes =
+                LandPurchaseRules.FindOutsideHexes(hexGrid.Tiles, hexGrid.NeighborDirections);
+            var owners = new List<ulong>();
+            CopyOwnerIds(owners);
+            owners.Sort();
+
+            var currentIndices = new Dictionary<ulong, int>();
+            for (int i = 0; i < _gateStates.Count; i++)
+            {
+                currentIndices[_gateStates[i].OwnerId] = i;
+            }
+
+            var desired = new Dictionary<ulong, WallEdgeKey>();
+            var exposedKeys = new List<WallEdgeKey>();
+            var validGateKeys = new HashSet<WallEdgeKey>();
+            for (int i = 0; i < owners.Count; i++)
+            {
+                ulong ownerId = owners[i];
+                NetLandWallRules.BuildOwnerPerimeter(
+                    hexGrid.Tiles,
+                    hexGrid.NeighborDirections,
+                    ownerId,
+                    outsideHexes,
+                    exposedKeys,
+                    validGateKeys);
+
+                bool hasCurrent = currentIndices.TryGetValue(ownerId, out int currentIndex);
+                WallEdgeKey currentKey = default;
+                if (hasCurrent)
+                {
+                    currentKey = _gateStates[currentIndex].Key;
+                }
+
+                if (NetLandWallRules.SelectGateKey(
+                        hasCurrent,
+                        currentKey,
+                        exposedKeys,
+                        validGateKeys,
+                        out WallEdgeKey gateKey))
+                {
+                    desired[ownerId] = gateKey;
+                    _warnedNoGateOwners.Remove(ownerId);
+                    if (hasCurrent && !currentKey.Equals(gateKey))
+                    {
+                        Debug.Log($"[NetLand] Gate for player {ownerId} moved from {currentKey} to {gateKey}.");
+                    }
+                }
+                else if (_warnedNoGateOwners.Add(ownerId))
+                {
+                    string reason = exposedKeys.Count == 0
+                        ? "the player has no exposed perimeter edges."
+                        : "no exposed edge faces an unowned exterior hex; edges facing other players or the map boundary are not valid.";
+                    Debug.LogWarning(
+                        $"[NetLand] Player {ownerId} has land but no valid gate edge: {reason} No gate placed.",
+                        this);
+                }
+            }
+
+            bool changed = false;
+            _suppressGateRefresh = true;
+            try
+            {
+                for (int i = _gateStates.Count - 1; i >= 0; i--)
+                {
+                    if (!desired.ContainsKey(_gateStates[i].OwnerId))
+                    {
+                        _gateStates.RemoveAt(i);
+                        changed = true;
+                    }
+                }
+
+                foreach (KeyValuePair<ulong, WallEdgeKey> entry in desired)
+                {
+                    var next = new NetLandGateState(entry.Key, entry.Value.Hex, entry.Value.EdgeIndex);
+                    int index = FindGateStateIndex(entry.Key);
+                    if (index < 0)
+                    {
+                        _gateStates.Add(next);
+                        changed = true;
+                    }
+                    else if (!_gateStates[index].Equals(next))
+                    {
+                        _gateStates.Set(index, next, true);
+                        changed = true;
+                    }
+                }
+            }
+            finally
+            {
+                _suppressGateRefresh = false;
+            }
+
+            if (changed)
+            {
+                RefreshState();
+            }
+        }
+
+        private int FindGateStateIndex(ulong ownerId)
+        {
+            for (int i = 0; i < _gateStates.Count; i++)
+            {
+                if (_gateStates[i].OwnerId == ownerId)
+                {
+                    return i;
+                }
+            }
+
+            return -1;
         }
 
         private void SyncGridOwnership()

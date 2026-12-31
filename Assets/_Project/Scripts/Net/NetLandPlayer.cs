@@ -11,6 +11,16 @@ namespace Civilization.Net
     [RequireComponent(typeof(NetResourceGatherer))]
     public sealed class NetLandPlayer : NetworkBehaviour
     {
+        public override void OnNetworkSpawn()
+        {
+            base.OnNetworkSpawn();
+            NetLandWalls walls = FindAnyObjectByType<NetLandWalls>();
+            if (walls != null)
+            {
+                walls.ApplyGateCollisionForPlayer(this);
+            }
+        }
+
         private void Update()
         {
             if (!IsSpawned || !IsOwner)
