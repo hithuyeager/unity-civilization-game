@@ -25,6 +25,7 @@ namespace Civilization.Net
         private float _lastAttackTime = float.NegativeInfinity;
         private Vector3 _initialPosition;
         private bool _hasInitialPosition;
+        private NetResourceGatherer _resourceGatherer;
 
         public float Health => _health.Value;
         public float MaxHealth => NetCombatRules.MaxHealth;
@@ -32,6 +33,8 @@ namespace Civilization.Net
 
         public override void OnNetworkSpawn()
         {
+            _resourceGatherer = GetComponent<NetResourceGatherer>();
+
             if (!IsServer)
             {
                 return;
@@ -331,9 +334,30 @@ namespace Civilization.Net
                 return;
             }
 
+            const float width = 260f;
+            const float rowHeight = 20f;
+            int resourceCount = NetResourceGatherer.ResourceCount;
+            float x = Screen.width - width - 20f;
+            float y = 20f;
+            float height = 24f + 22f + resourceCount * rowHeight + 8f;
+            GUI.Box(new Rect(x, y, width, height), "Player");
+
+            float lineY = y + 24f;
             GUI.Label(
-                new Rect(Screen.width - 190f, 20f, 170f, 24f),
-                $"HP: {_health.Value:0}/{MaxHealth:0}");
+                new Rect(x + 10f, lineY, width - 20f, 22f),
+                $"Health: {_health.Value:0}/{MaxHealth:0}");
+            lineY += 22f;
+
+            for (int i = 0; i < resourceCount; i++)
+            {
+                string itemId = NetResourceGatherer.ResourceIdAt(i);
+                int bag = _resourceGatherer != null ? _resourceGatherer.GetBagAmount(itemId) : 0;
+                int clan = _resourceGatherer != null ? _resourceGatherer.GetClanStoreAmount(itemId) : 0;
+                GUI.Label(
+                    new Rect(x + 10f, lineY, width - 20f, rowHeight),
+                    $"{itemId}  bag: {bag}  clan: {clan}");
+                lineY += rowHeight;
+            }
         }
     }
 }

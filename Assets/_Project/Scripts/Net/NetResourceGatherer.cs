@@ -177,6 +177,38 @@ namespace Civilization.Net
         }
 
         /// <summary>
+        /// Number of replicated resource types tracked by this gatherer.
+        /// </summary>
+        public static int ResourceCount => Ids.Length;
+
+        /// <summary>
+        /// Item id for the replicated resource at the given index.
+        /// </summary>
+        public static string ResourceIdAt(int index)
+        {
+            return index >= 0 && index < Ids.Length ? Ids[index] : string.Empty;
+        }
+
+        /// <summary>
+        /// Gets the replicated amount of an item in this player's clan store.
+        /// </summary>
+        public int GetClanStoreAmount(string itemId)
+        {
+            if (_clanStore == null || string.IsNullOrEmpty(itemId))
+            {
+                return 0;
+            }
+
+            int index = Array.IndexOf(Ids, itemId);
+            if (index < 0 || index >= _clanStore.Count)
+            {
+                return 0;
+            }
+
+            return _clanStore[index];
+        }
+
+        /// <summary>
         /// Atomically spends Gold and Wood from this player's server-owned clan store.
         /// </summary>
         public bool TrySpendClanStore(int goldCost, int woodCost, out string failureReason)
@@ -230,19 +262,6 @@ namespace Civilization.Net
             if (index < 0 || index >= _bag.Count) return;
 
             _bag[index] += node.Gather(GatherAmount);
-        }
-
-        private void OnGUI()
-        {
-            if (!IsSpawned || !IsOwner) return;
-
-            for (int i = 0; i < Ids.Length; i++)
-            {
-                int my = i < _bag.Count ? _bag[i] : 0;
-                int clan = i < _clanStore.Count ? _clanStore[i] : 0;
-                GUI.Label(new Rect(200, 20 + i * 20, 200, 20), $"My {Ids[i]}: {my}");
-                GUI.Label(new Rect(360, 20 + i * 20, 200, 20), $"My clan {Ids[i]}: {clan}");
-            }
         }
     }
 }
