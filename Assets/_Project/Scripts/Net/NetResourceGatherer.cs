@@ -107,6 +107,57 @@ namespace Civilization.Net
         }
 
         /// <summary>
+        /// Server-only: adds gathered resources directly to this player's clan store.
+        /// </summary>
+        public bool ServerAddClanItem(string itemId, int amount)
+        {
+            if (!IsServer || _clanStore == null || string.IsNullOrEmpty(itemId) || amount <= 0)
+            {
+                return false;
+            }
+
+            int index = Array.IndexOf(Ids, itemId);
+            if (index < 0 || index >= _clanStore.Count)
+            {
+                return false;
+            }
+
+            _clanStore[index] += amount;
+            return true;
+        }
+
+        /// <summary>
+        /// Server-only: adds gathered resources to the clan store belonging to the given client.
+        /// </summary>
+        public static bool ServerAddClanItemForOwner(ulong ownerId, string itemId, int amount)
+        {
+            NetworkManager manager = NetworkManager.Singleton;
+            if (manager == null || !manager.IsListening || !manager.IsServer || manager.ShutdownInProgress)
+            {
+                return false;
+            }
+
+            NetResourceGatherer[] gatherers =
+                FindObjectsByType<NetResourceGatherer>(FindObjectsInactive.Exclude);
+            foreach (NetResourceGatherer gatherer in gatherers)
+            {
+                if (gatherer == null || gatherer.NetworkObject == null)
+                {
+                    continue;
+                }
+
+                if (gatherer.NetworkObject.OwnerClientId != ownerId)
+                {
+                    continue;
+                }
+
+                return gatherer.ServerAddClanItem(itemId, amount);
+            }
+
+            return false;
+        }
+
+        /// <summary>
         /// Gets the replicated amount of an item in this player's personal bag.
         /// </summary>
         public int GetBagAmount(string itemId)

@@ -473,6 +473,7 @@ GameObject:
   - component: {fileID: 491951138}
   - component: {fileID: 491951137}
   - component: {fileID: 491951136}
+  - component: {fileID: 491951140}
   m_Layer: 0
   m_Name: NetworkManager
   m_TagString: Untagged
@@ -581,6 +582,26 @@ Transform:
   m_Children: []
   m_Father: {fileID: 0}
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
+--- !u!114 &491951140
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 491951135}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: ee538e9c27a7f9e44bac5e3dca62afb7, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Project.Gameplay::Civilization.Net.NetNpcSpawner
+  netNpcPrefab: {fileID: 3449628547721942140, guid: b60167006fb75c24fab217538077efc4, type: 3}
+  horizontalOffset: 2.25
+  centerOffset: 1
+  femaleColor: {r: 0.2, g: 0.75, b: 0.9, a: 1}
+  maleColor: {r: 0.95, g: 0.55, b: 0.2, a: 1}
+  visualScale: 1
+  femaleJob: Gatherer
+  maleJob: None
 --- !u!1 &592935727
 GameObject:
   m_ObjectHideFlags: 0
@@ -1240,6 +1261,36 @@ MonoBehaviour:
   landManager: {fileID: 1333096936}
   hexGrid: {fileID: 1486251847}
   wallDefinition: {fileID: 11400000, guid: 8ca200a054de4d31b68e6038b96c189c, type: 2}
+--- !u!114 &1333096938
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1333096933}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: af4a7b8c1d5e6f9a2b3c4d5e6f708192, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Project.Gameplay::Civilization.Net.NetCombatSpawner
+  ShowTopMostFoldoutHeaderGroup: 1
+  enableSpawning: 1
+  netWildMonsterPrefab: {fileID: 4200000000000000001, guid: 2a7c4e9d1b3f4c8e9d0a5b6c7d8e9f01, type: 3}
+  wildMonsterCount: 6
+  maxHp: 100
+  roamingRadius: 3
+  minimumPlayerSpawnDistance: 25
+  spawnBoundaryPadding: 5
+  monsterDefinitions:
+  - {fileID: 11400000, guid: f89fbd323e114db2af13953a98ef02a1, type: 2}
+  - {fileID: 11400000, guid: 0a53baed3c05492b9b4723391d0e6ea2, type: 2}
+  dogAttackDamage: 10
+  dogWindUpSeconds: 0.8
+  dogAttackRange: 2.5
+  dogChaseRange: 12
+  dogGiveUpRange: 18
+  dogChaseSpeedMultiplier: 1.8
+  dogAttackCooldownSeconds: 0.6
 --- !u!1 &1486251846
 GameObject:
   m_ObjectHideFlags: 0
@@ -1474,36 +1525,6 @@ BoxCollider:
   serializedVersion: 3
   m_Size: {x: 0.01, y: 12, z: 10.01}
   m_Center: {x: 0, y: 0, z: 0}
---- !u!114 &1333096938
-MonoBehaviour:
-  m_ObjectHideFlags: 0
-  m_CorrespondingSourceObject: {fileID: 0}
-  m_PrefabInstance: {fileID: 0}
-  m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 1333096933}
-  m_Enabled: 1
-  m_EditorHideFlags: 0
-  m_Script: {fileID: 11500000, guid: af4a7b8c1d5e6f9a2b3c4d5e6f708192, type: 3}
-  m_Name: 
-  m_EditorClassIdentifier: Project.Gameplay::Civilization.Net.NetCombatSpawner
-  ShowTopMostFoldoutHeaderGroup: 1
-  enableSpawning: 1
-  netWildMonsterPrefab: {fileID: 4200000000000000001, guid: 2a7c4e9d1b3f4c8e9d0a5b6c7d8e9f01, type: 3}
-  wildMonsterCount: 6
-  maxHp: 100
-  roamingRadius: 3
-  minimumPlayerSpawnDistance: 25
-  spawnBoundaryPadding: 5
-  monsterDefinitions:
-  - {fileID: 11400000, guid: f89fbd323e114db2af13953a98ef02a1, type: 2}
-  - {fileID: 11400000, guid: 0a53baed3c05492b9b4723391d0e6ea2, type: 2}
-  dogAttackDamage: 10
-  dogWindUpSeconds: 0.8
-  dogAttackRange: 2.5
-  dogChaseRange: 12
-  dogGiveUpRange: 18
-  dogChaseSpeedMultiplier: 1.8
-  dogAttackCooldownSeconds: 0.6
 --- !u!1660057539 &9223372036854775807
 SceneRoots:
   m_ObjectHideFlags: 0
