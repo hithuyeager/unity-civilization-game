@@ -17,6 +17,7 @@ GameObject:
   - component: {fileID: 8602139221707116910}
   - component: {fileID: 649211943311319186}
   - component: {fileID: 650298348740286351}
+  - component: {fileID: 1363690445320331209}
   m_Layer: 0
   m_Name: NetWorldPlayer
   m_TagString: Untagged
@@ -284,4 +285,17 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: e4422bd94355b40479976c6347c744f4, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Project.Gameplay::Civilization.Net.NetRealPlayer
+  ShowTopMostFoldoutHeaderGroup: 1
+--- !u!114 &1363690445320331209
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 5108925621502660130}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 5f06de837890d794cb9ae1c77f9f0706, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Project.Gameplay::Civilization.Net.NetResourceGatherer
   ShowTopMostFoldoutHeaderGroup: 1
