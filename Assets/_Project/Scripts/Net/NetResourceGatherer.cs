@@ -38,7 +38,38 @@ namespace Civilization.Net
             Keyboard keyboard = Keyboard.current;
             if (keyboard != null && keyboard.eKey.wasPressedThisFrame)
                 RequestGatherRpc();
+            if (keyboard != null && keyboard.mKey.wasPressedThisFrame) DepositRpc();
+            if (keyboard != null && keyboard.oKey.wasPressedThisFrame) WithdrawRpc();
         }
+
+        [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
+private void DepositRpc()
+{
+    NetWorldResources world = FindAnyObjectByType<NetWorldResources>();
+    if (world == null) return;
+
+    for (int i = 0; i < Ids.Length && i < _bag.Count; i++)
+    {
+        if (_bag[i] <= 0 || world.ClanAmount(Ids[i]) < 0) continue;
+        world.ServerAddTotal(Ids[i], _bag[i]);
+        _bag[i] = 0;
+    }
+}
+
+        [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
+        private void WithdrawRpc()
+        {
+            NetWorldResources world = FindAnyObjectByType<NetWorldResources>();
+            if (world == null) return;
+
+            for (int i = 0; i < Ids.Length && i < _bag.Count; i++)
+            {
+                int take = Mathf.Min(GatherAmount, world.ClanAmount(Ids[i]));
+                if (take <= 0) continue;
+                world.ServerAddTotal(Ids[i], -take);
+                _bag[i] += take;
+            }
+}
 
         [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
         private void RequestGatherRpc()

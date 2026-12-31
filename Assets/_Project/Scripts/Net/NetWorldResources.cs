@@ -92,6 +92,20 @@ namespace Civilization.Net
                 _totals[index] += amount;
         }
 
-        
+        public int ClanAmount(string itemId)
+        {
+            int index = Array.IndexOf(Ids, itemId);
+            return index >= 0 && index < _totals.Count ? _totals[index] : -1;
+        }
+
+        private void OnGUI()
+        {
+            if (!IsSpawned) return;
+
+            for (int i = 0; i < Ids.Length && i < _totals.Count; i++)
+            {
+                GUI.Label(new Rect(360, 20 + i * 20, 200, 20), $"Clan {Ids[i]}: {_totals[i]}");
+            }
+        }
     }
 }
