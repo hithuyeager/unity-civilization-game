@@ -596,7 +596,6 @@ MonoBehaviour:
   m_EditorClassIdentifier: Project.Gameplay::Civilization.Net.NetNpcSpawner
   netNpcPrefab: {fileID: 3449628547721942140, guid: b60167006fb75c24fab217538077efc4, type: 3}
   horizontalOffset: 2.25
-  centerOffset: 1
   femaleColor: {r: 0.2, g: 0.75, b: 0.9, a: 1}
   maleColor: {r: 0.95, g: 0.55, b: 0.2, a: 1}
   visualScale: 1
@@ -1246,6 +1245,10 @@ MonoBehaviour:
   hexGrid: {fileID: 1486251847}
   goldCost: 0
   woodCost: 10
+  wallMaxHp: 100
+  gateMaxHp: 150
+  repairWoodCost: 5
+  repairRange: 3.5
 --- !u!114 &1333096937
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -1291,6 +1294,8 @@ MonoBehaviour:
   dogGiveUpRange: 18
   dogChaseSpeedMultiplier: 1.8
   dogAttackCooldownSeconds: 0.6
+  horseCount: 3
+  horseRespawnDelaySeconds: 60
 --- !u!1 &1486251846
 GameObject:
   m_ObjectHideFlags: 0
