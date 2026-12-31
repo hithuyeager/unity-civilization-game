@@ -15,7 +15,10 @@ namespace Civilization.Net
         public const float SecondHitDamage = 20f;
         public const float ThirdHitDamage = 35f;
         public const float AttackRange = 4f;
+        public const float AttackCooldownSeconds = 0.5f;
+        public const float AttackFacingDotMin = 0f;
         public const float ComboResetSeconds = 0.8f;
+        public const float RespawnProtectionSeconds = 3f;
 
         public const int DefaultWildMonsterCount = 6;
         public const float DefaultMaxHp = 100f;

@@ -32,6 +32,7 @@ namespace Civilization.Net
 
         private int _comboIndex;
         private float _lastAttackTime = float.NegativeInfinity;
+        private float _respawnProtectedUntil = float.NegativeInfinity;
         private Vector3 _initialPosition;
         private bool _hasInitialPosition;
         private NetResourceGatherer _resourceGatherer;
@@ -41,6 +42,7 @@ namespace Civilization.Net
         public float Energy => _energy.Value;
         public float MaxEnergyValue => MaxEnergy;
         public bool IsAlive => _health.Value > 0f;
+        public bool IsRespawnProtected => Time.time < _respawnProtectedUntil;
 
         public override void OnNetworkSpawn()
         {
@@ -55,6 +57,7 @@ namespace Civilization.Net
             _energy.Value = MaxEnergy;
             _comboIndex = 0;
             _lastAttackTime = float.NegativeInfinity;
+            _respawnProtectedUntil = float.NegativeInfinity;
             _initialPosition = transform.position;
             _hasInitialPosition = true;
         }
@@ -119,6 +122,11 @@ namespace Civilization.Net
                 return;
             }
 
+            if (Time.time - _lastAttackTime < NetCombatRules.AttackCooldownSeconds)
+            {
+                return;
+            }
+
             if (_comboIndex != 0 && Time.time - _lastAttackTime > NetCombatRules.ComboResetSeconds)
             {
                 _comboIndex = 0;
@@ -128,19 +136,26 @@ namespace Civilization.Net
             _lastAttackTime = Time.time;
             _comboIndex = NetCombatRules.GetNextComboIndex(_comboIndex);
 
-            NetWildMonster nearest = FindNearestLivingMonster();
-            if (nearest != null)
+            NetWildMonster nearestMonster = FindNearestLivingMonster();
+            NetPlayerCombat nearestPlayer = FindNearestLivingPlayer();
+            if (nearestPlayer != null && (nearestMonster == null ||
+                (nearestPlayer.transform.position - transform.position).sqrMagnitude <
+                (nearestMonster.transform.position - transform.position).sqrMagnitude))
             {
-                nearest.TakeDamage(damage, OwnerClientId);
+                nearestPlayer.ApplyDamage(damage);
+            }
+            else if (nearestMonster != null)
+            {
+                nearestMonster.TakeDamage(damage, OwnerClientId);
             }
         }
 
         /// <summary>
-        /// Server-only damage entry point used by wild monsters.
+        /// Server-only damage entry point used by wild monsters and player melee.
         /// </summary>
         public void ApplyDamage(float amount)
         {
-            if (!IsServer || !IsSpawned || !IsAlive || amount <= 0f ||
+            if (!IsServer || !IsSpawned || !IsAlive || IsRespawnProtected || amount <= 0f ||
                 float.IsNaN(amount) || float.IsInfinity(amount))
             {
                 return;
@@ -168,6 +183,11 @@ namespace Civilization.Net
                     continue;
                 }
 
+                if (!IsTargetInFront(monster.transform.position))
+                {
+                    continue;
+                }
+
                 float distanceSquared = (monster.transform.position - origin).sqrMagnitude;
                 if (distanceSquared > nearestDistanceSquared)
                 {
@@ -181,11 +201,64 @@ namespace Civilization.Net
             return nearest;
         }
 
+        private NetPlayerCombat FindNearestLivingPlayer()
+        {
+            NetPlayerCombat nearest = null;
+            float nearestDistanceSquared = NetCombatRules.AttackRange * NetCombatRules.AttackRange;
+            Vector3 origin = transform.position;
+            NetPlayerCombat[] players = FindObjectsByType<NetPlayerCombat>(FindObjectsInactive.Exclude);
+
+            for (int i = 0; i < players.Length; i++)
+            {
+                NetPlayerCombat player = players[i];
+                if (player == null || player == this || !player.IsSpawned || !player.IsAlive || player.IsRespawnProtected)
+                {
+                    continue;
+                }
+
+                if (!IsTargetInFront(player.transform.position))
+                {
+                    continue;
+                }
+
+                float distanceSquared = (player.transform.position - origin).sqrMagnitude;
+                if (distanceSquared > nearestDistanceSquared)
+                {
+                    continue;
+                }
+
+                nearest = player;
+                nearestDistanceSquared = distanceSquared;
+            }
+
+            return nearest;
+        }
+
+        private bool IsTargetInFront(Vector3 targetPosition)
+        {
+            Vector3 toTarget = targetPosition - transform.position;
+            toTarget.y = 0f;
+            if (toTarget.sqrMagnitude <= 0.0001f)
+            {
+                return true;
+            }
+
+            Vector3 forward = transform.forward;
+            forward.y = 0f;
+            if (forward.sqrMagnitude <= 0.0001f)
+            {
+                return true;
+            }
+
+            return Vector3.Dot(forward.normalized, toTarget.normalized) > NetCombatRules.AttackFacingDotMin;
+        }
+
         private void RespawnAtHouse()
         {
             Vector3 respawnPosition = ResolveRespawnPosition();
             _health.Value = NetCombatRules.MaxHealth;
             _energy.Value = MaxEnergy;
+            _respawnProtectedUntil = Time.time + NetCombatRules.RespawnProtectionSeconds;
             transform.position = respawnPosition;
 
             if (IsOwner)
