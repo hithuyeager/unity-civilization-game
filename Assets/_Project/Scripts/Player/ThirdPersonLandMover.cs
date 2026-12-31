@@ -8,6 +8,13 @@ using UnityEngine.InputSystem;
 
 namespace Civilization.Player
 {
+    public interface IMoverEnergyProvider
+    {
+        float Energy { get; }
+        float MaxEnergy { get; }
+        void SpendEnergy(float amount);
+    }
+
     /// <summary>
     /// Basic third-person movement and camera-relative steering on land.
     /// </summary>
@@ -48,8 +55,18 @@ namespace Civilization.Player
         private float _dodgeRemaining;
         private bool _isMounted;
         private string _mountedHorseId = "";
+        private IMoverEnergyProvider _energyProvider;
+        private float _pendingSprintEnergyDrain;
+        private float _sprintDrainFlushTimer;
 
         public GameState State => state;
+
+        public void SetEnergyProvider(IMoverEnergyProvider provider)
+        {
+            _energyProvider = provider;
+            _pendingSprintEnergyDrain = 0f;
+            _sprintDrainFlushTimer = 0f;
+        }
 
         /// <summary>
         /// Gets whether the player is currently riding an owned horse.
@@ -236,7 +253,7 @@ namespace Civilization.Player
                     _verticalVelocity = Mathf.Sqrt(activeJumpHeight * -2f * gravity);
                     if (!_isMounted)
                     {
-                        state.SetEnergy(state.Energy - jumpEnergyCost);
+                        SpendEnergy(jumpEnergyCost);
                     }
                     jumpedThisFrame = true;
                 }
@@ -259,9 +276,11 @@ namespace Civilization.Player
             }
             else
             {
-                float energyRatio = state.Energy / state.MaxEnergy;
+                float currentEnergy = CurrentEnergy;
+                float maxEnergy = CurrentMaxEnergy;
+                float energyRatio = maxEnergy > 0f ? currentEnergy / maxEnergy : 0f;
                 speed = moveSpeed * (0.70f + 0.30f * energyRatio);
-                sprinting = kb.leftShiftKey.isPressed && hasMovementInput && state.Energy > 0f;
+                sprinting = kb.leftShiftKey.isPressed && hasMovementInput && currentEnergy > 0f;
                 if (sprinting)
                 {
                     speed *= sprintMultiplier;
@@ -282,10 +301,56 @@ namespace Civilization.Player
 
             if (sprinting && actualDisplacement.sqrMagnitude > 0.0001f)
             {
-                state.SetEnergy(state.Energy - sprintEnergyDrainPerSecond * Time.deltaTime);
+                float drain = sprintEnergyDrainPerSecond * Time.deltaTime;
+                if (_energyProvider == null)
+                {
+                    state.SetEnergy(state.Energy - drain);
+                }
+                else
+                {
+                    _pendingSprintEnergyDrain += drain;
+                    _sprintDrainFlushTimer += Time.deltaTime;
+                    if (_sprintDrainFlushTimer >= 0.2f)
+                    {
+                        FlushPendingSprintEnergyDrain();
+                    }
+                }
+            }
+            else
+            {
+                FlushPendingSprintEnergyDrain();
             }
 
             AdvanceHomeTeleportCast();
+        }
+
+        private float CurrentEnergy => _energyProvider != null ? _energyProvider.Energy : state.Energy;
+
+        private float CurrentMaxEnergy => _energyProvider != null ? _energyProvider.MaxEnergy : state.MaxEnergy;
+
+        private void SpendEnergy(float amount)
+        {
+            if (_energyProvider != null)
+            {
+                _energyProvider.SpendEnergy(amount);
+                return;
+            }
+
+            state.SetEnergy(state.Energy - amount);
+        }
+
+        private void FlushPendingSprintEnergyDrain()
+        {
+            if (_energyProvider == null || _pendingSprintEnergyDrain <= 0f)
+            {
+                _pendingSprintEnergyDrain = 0f;
+                _sprintDrainFlushTimer = 0f;
+                return;
+            }
+
+            _energyProvider.SpendEnergy(_pendingSprintEnergyDrain);
+            _pendingSprintEnergyDrain = 0f;
+            _sprintDrainFlushTimer = 0f;
         }
 
         /// <summary>

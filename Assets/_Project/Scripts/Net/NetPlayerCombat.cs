@@ -64,6 +64,46 @@ namespace Civilization.Net
         public float MaxHealth => NetCombatRules.MaxHealth;
         public float Energy => _energy.Value;
         public float MaxEnergyValue => MaxEnergy;
+
+        public void RequestSpendEnergy(float amount)
+        {
+            if (amount <= 0f)
+            {
+                return;
+            }
+
+            if (IsServer)
+            {
+                ApplyEnergySpend(amount);
+                return;
+            }
+
+            if (IsOwner)
+            {
+                RequestSpendEnergyRpc(amount);
+            }
+        }
+
+        [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
+        private void RequestSpendEnergyRpc(float amount)
+        {
+            if (!IsServer || !IsSpawned)
+            {
+                return;
+            }
+
+            ApplyEnergySpend(amount);
+        }
+
+        private void ApplyEnergySpend(float amount)
+        {
+            if (!IsAlive || amount <= 0f || float.IsNaN(amount) || float.IsInfinity(amount))
+            {
+                return;
+            }
+
+            _energy.Value = Mathf.Max(0f, _energy.Value - amount);
+        }
         public bool IsAlive => _health.Value > 0f;
         public bool IsRespawnProtected => Time.time < _respawnProtectedUntil;
 

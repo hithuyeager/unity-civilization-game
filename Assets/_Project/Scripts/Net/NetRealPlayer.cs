@@ -14,6 +14,11 @@ namespace Civilization.Net
             {
                 if (mover != null)
                 {
+                    NetPlayerCombat combat = GetComponent<NetPlayerCombat>();
+                    if (combat != null)
+                    {
+                        mover.SetEnergyProvider(new CombatEnergyProvider(combat));
+                    }
                     mover.enabled = true;
                 }
 
@@ -35,6 +40,25 @@ namespace Civilization.Net
             if (controller != null)
             {
                 controller.enabled = false;
+            }
+        }
+
+        private sealed class CombatEnergyProvider : IMoverEnergyProvider
+        {
+            private readonly NetPlayerCombat _combat;
+
+            public CombatEnergyProvider(NetPlayerCombat combat)
+            {
+                _combat = combat;
+            }
+
+            public float Energy => _combat.Energy;
+
+            public float MaxEnergy => _combat.MaxEnergyValue;
+
+            public void SpendEnergy(float amount)
+            {
+                _combat.RequestSpendEnergy(amount);
             }
         }
     }
