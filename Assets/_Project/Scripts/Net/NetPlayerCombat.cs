@@ -1,0 +1,339 @@
+using Unity.Netcode;
+using UnityEngine;
+using UnityEngine.InputSystem;
+
+namespace Civilization.Net
+{
+    /// <summary>
+    /// Server-authoritative per-player health, melee combo and house respawn.
+    /// The owner presses J to request an attack; the server validates and resolves it.
+    /// </summary>
+    [DisallowMultipleComponent]
+    [RequireComponent(typeof(NetworkObject))]
+    public sealed class NetPlayerCombat : NetworkBehaviour
+    {
+        private const float RespawnClearance = 1f;
+        private const float GroundProbeUp = 50f;
+        private const float GroundProbeDown = 100f;
+
+        private readonly NetworkVariable<float> _health = new NetworkVariable<float>(
+            NetCombatRules.MaxHealth,
+            NetworkVariableReadPermission.Everyone,
+            NetworkVariableWritePermission.Server);
+
+        private int _comboIndex;
+        private float _lastAttackTime = float.NegativeInfinity;
+        private Vector3 _initialPosition;
+        private bool _hasInitialPosition;
+
+        public float Health => _health.Value;
+        public float MaxHealth => NetCombatRules.MaxHealth;
+        public bool IsAlive => _health.Value > 0f;
+
+        public override void OnNetworkSpawn()
+        {
+            if (!IsServer)
+            {
+                return;
+            }
+
+            _health.Value = NetCombatRules.MaxHealth;
+            _comboIndex = 0;
+            _lastAttackTime = float.NegativeInfinity;
+            _initialPosition = transform.position;
+            _hasInitialPosition = true;
+        }
+
+        private void Update()
+        {
+            if (!IsSpawned || !IsOwner)
+            {
+                return;
+            }
+
+            Keyboard keyboard = Keyboard.current;
+            if (keyboard != null && keyboard.jKey.wasPressedThisFrame)
+            {
+                RequestAttackRpc();
+            }
+        }
+
+        [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
+        private void RequestAttackRpc()
+        {
+            if (!IsServer || !IsSpawned || !IsAlive)
+            {
+                return;
+            }
+
+            if (_comboIndex != 0 && Time.time - _lastAttackTime > NetCombatRules.ComboResetSeconds)
+            {
+                _comboIndex = 0;
+            }
+
+            float damage = NetCombatRules.GetComboDamage(_comboIndex);
+            _lastAttackTime = Time.time;
+            _comboIndex = NetCombatRules.GetNextComboIndex(_comboIndex);
+
+            NetWildMonster nearest = FindNearestLivingMonster();
+            if (nearest != null)
+            {
+                nearest.TakeDamage(damage, OwnerClientId);
+            }
+        }
+
+        /// <summary>
+        /// Server-only damage entry point used by wild monsters.
+        /// </summary>
+        public void ApplyDamage(float amount)
+        {
+            if (!IsServer || !IsSpawned || !IsAlive || amount <= 0f ||
+                float.IsNaN(amount) || float.IsInfinity(amount))
+            {
+                return;
+            }
+
+            _health.Value = Mathf.Max(0f, _health.Value - amount);
+            if (_health.Value <= 0f)
+            {
+                RespawnAtHouse();
+            }
+        }
+
+        private NetWildMonster FindNearestLivingMonster()
+        {
+            NetWildMonster nearest = null;
+            float nearestDistanceSquared = NetCombatRules.AttackRange * NetCombatRules.AttackRange;
+            Vector3 origin = transform.position;
+            NetWildMonster[] monsters = FindObjectsByType<NetWildMonster>(FindObjectsInactive.Exclude);
+
+            for (int i = 0; i < monsters.Length; i++)
+            {
+                NetWildMonster monster = monsters[i];
+                if (monster == null || !monster.IsSpawned || !monster.IsAlive)
+                {
+                    continue;
+                }
+
+                float distanceSquared = (monster.transform.position - origin).sqrMagnitude;
+                if (distanceSquared > nearestDistanceSquared)
+                {
+                    continue;
+                }
+
+                nearest = monster;
+                nearestDistanceSquared = distanceSquared;
+            }
+
+            return nearest;
+        }
+
+        private void RespawnAtHouse()
+        {
+            Vector3 respawnPosition = ResolveRespawnPosition();
+            _health.Value = NetCombatRules.MaxHealth;
+            transform.position = respawnPosition;
+
+            if (IsOwner)
+            {
+                TeleportLocal(respawnPosition);
+            }
+            else
+            {
+                TeleportOwnerRpc(respawnPosition);
+            }
+        }
+
+        private Vector3 ResolveRespawnPosition()
+        {
+            if (NetBuilder.TryGetServerHomePlacement(
+                    OwnerClientId,
+                    out Vector3 homePosition,
+                    out Quaternion homeRotation,
+                    out Vector3 homeVisualSize))
+            {
+                if (TryFindRespawnPosition(homePosition, homeRotation, homeVisualSize, out Vector3 position))
+                {
+                    return position;
+                }
+            }
+
+            return _hasInitialPosition ? _initialPosition : transform.position;
+        }
+
+        private bool TryFindRespawnPosition(
+            Vector3 homePosition,
+            Quaternion homeRotation,
+            Vector3 visualSize,
+            out Vector3 position)
+        {
+            position = default;
+            float halfHeight = Mathf.Max(0f, visualSize.y) * 0.5f;
+            float halfWidth = Mathf.Max(0f, visualSize.x) * 0.5f;
+            float halfDepth = Mathf.Max(0f, visualSize.z) * 0.5f;
+            float homeMinY = homePosition.y - halfHeight;
+            CharacterController controller = GetComponent<CharacterController>();
+            float radius = controller != null ? Mathf.Max(0.01f, controller.radius) : 0.5f;
+            float height = controller != null ? Mathf.Max(0.01f, controller.height) : 2f;
+            Vector3 center = controller != null ? controller.center : Vector3.zero;
+            float skinWidth = controller != null ? Mathf.Max(0f, controller.skinWidth) : 0.08f;
+
+            Vector3 forward = homeRotation * Vector3.forward;
+            forward.y = 0f;
+            forward = forward.sqrMagnitude > 0.001f ? forward.normalized : Vector3.forward;
+
+            for (int directionIndex = 0; directionIndex < 8; directionIndex++)
+            {
+                Vector3 direction = Quaternion.AngleAxis(directionIndex * 45f, Vector3.up) * forward;
+                Vector3 localDirection = Quaternion.Inverse(homeRotation) * direction;
+                float projectedBounds =
+                    halfWidth * Mathf.Abs(localDirection.x) +
+                    halfDepth * Mathf.Abs(localDirection.z);
+                float offset = projectedBounds + RespawnClearance + radius;
+
+                for (int distanceStep = 0; distanceStep < 4; distanceStep++)
+                {
+                    Vector3 groundProbe = homePosition +
+                                          direction * (offset + distanceStep * radius * 2f);
+                    if (!TryGetGroundPoint(
+                            groundProbe,
+                            homeMinY,
+                            controller,
+                            out Vector3 groundPoint,
+                            out Collider groundCollider))
+                    {
+                        continue;
+                    }
+
+                    Vector3 candidate = new Vector3(
+                        groundProbe.x,
+                        groundPoint.y + height * 0.5f - center.y + skinWidth,
+                        groundProbe.z);
+                    if (HasClearance(candidate, radius, height, center, groundCollider, controller))
+                    {
+                        position = candidate;
+                        return true;
+                    }
+                }
+            }
+
+            return false;
+        }
+
+        private bool TryGetGroundPoint(
+            Vector3 groundProbe,
+            float homeMinY,
+            CharacterController controller,
+            out Vector3 groundPoint,
+            out Collider groundCollider)
+        {
+            groundPoint = default;
+            groundCollider = null;
+            RaycastHit[] hits = Physics.RaycastAll(
+                groundProbe + Vector3.up * GroundProbeUp,
+                Vector3.down,
+                GroundProbeDown,
+                Physics.DefaultRaycastLayers,
+                QueryTriggerInteraction.Ignore);
+
+            float closestDistance = float.PositiveInfinity;
+            for (int i = 0; i < hits.Length; i++)
+            {
+                RaycastHit hit = hits[i];
+                if (hit.collider == null ||
+                    hit.collider == controller ||
+                    hit.collider.transform == transform ||
+                    hit.collider.transform.IsChildOf(transform) ||
+                    hit.normal.y < 0.5f ||
+                    hit.point.y > homeMinY + 0.75f ||
+                    hit.distance >= closestDistance)
+                {
+                    continue;
+                }
+
+                closestDistance = hit.distance;
+                groundPoint = hit.point;
+                groundCollider = hit.collider;
+            }
+
+            return groundCollider != null;
+        }
+
+        private bool HasClearance(
+            Vector3 position,
+            float radius,
+            float height,
+            Vector3 center,
+            Collider groundCollider,
+            CharacterController controller)
+        {
+            float capsuleRadius = Mathf.Max(0.01f, radius - 0.08f);
+            float halfSegment = Mathf.Max(0f, height * 0.5f - capsuleRadius);
+            Vector3 capsuleCenter = position + center;
+            Collider[] overlaps = Physics.OverlapCapsule(
+                capsuleCenter - Vector3.up * halfSegment,
+                capsuleCenter + Vector3.up * halfSegment,
+                capsuleRadius,
+                Physics.DefaultRaycastLayers,
+                QueryTriggerInteraction.Ignore);
+
+            for (int i = 0; i < overlaps.Length; i++)
+            {
+                Collider overlap = overlaps[i];
+                if (overlap == null || overlap == groundCollider || overlap == controller)
+                {
+                    continue;
+                }
+
+                if (overlap.transform == transform || overlap.transform.IsChildOf(transform))
+                {
+                    continue;
+                }
+
+                return false;
+            }
+
+            return true;
+        }
+
+        [Rpc(SendTo.Owner, InvokePermission = RpcInvokePermission.Server)]
+        private void TeleportOwnerRpc(Vector3 position)
+        {
+            TeleportLocal(position);
+        }
+
+        private void TeleportLocal(Vector3 position)
+        {
+            CharacterController controller = GetComponent<CharacterController>();
+            bool controllerWasEnabled = controller != null && controller.enabled;
+            try
+            {
+                if (controllerWasEnabled)
+                {
+                    controller.enabled = false;
+                }
+
+                transform.position = position;
+            }
+            finally
+            {
+                if (controllerWasEnabled)
+                {
+                    controller.enabled = true;
+                }
+            }
+        }
+
+        private void OnGUI()
+        {
+            if (!IsSpawned || !IsOwner)
+            {
+                return;
+            }
+
+            GUI.Label(
+                new Rect(Screen.width - 190f, 20f, 170f, 24f),
+                $"HP: {_health.Value:0}/{MaxHealth:0}");
+        }
+    }
+}

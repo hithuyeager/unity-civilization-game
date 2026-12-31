@@ -87,6 +87,45 @@ namespace Civilization.Net
         }
 
         /// <summary>
+        /// Server-only: adds a drop to this player's personal bag.
+        /// </summary>
+        public bool ServerAddItem(string itemId, int amount)
+        {
+            if (!IsServer || _bag == null || string.IsNullOrEmpty(itemId) || amount <= 0)
+            {
+                return false;
+            }
+
+            int index = Array.IndexOf(Ids, itemId);
+            if (index < 0 || index >= _bag.Count)
+            {
+                return false;
+            }
+
+            _bag[index] += amount;
+            return true;
+        }
+
+        /// <summary>
+        /// Gets the replicated amount of an item in this player's personal bag.
+        /// </summary>
+        public int GetBagAmount(string itemId)
+        {
+            if (_bag == null || string.IsNullOrEmpty(itemId))
+            {
+                return 0;
+            }
+
+            int index = Array.IndexOf(Ids, itemId);
+            if (index < 0 || index >= _bag.Count)
+            {
+                return 0;
+            }
+
+            return _bag[index];
+        }
+
+        /// <summary>
         /// Atomically spends Gold and Wood from this player's server-owned clan store.
         /// </summary>
         public bool TrySpendClanStore(int goldCost, int woodCost, out string failureReason)

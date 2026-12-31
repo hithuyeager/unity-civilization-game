@@ -24,6 +24,8 @@ namespace Civilization.Net
 
         private static readonly List<HomeFootprint> PlacedHomes = new List<HomeFootprint>();
         private static readonly HashSet<ulong> PlacedHomeOwners = new HashSet<ulong>();
+        private static readonly Dictionary<ulong, HomePlacement> PlacedHomePlacements =
+            new Dictionary<ulong, HomePlacement>();
         private static NetworkManager _registryManager;
 
         private bool _hasHome;
@@ -165,6 +167,30 @@ namespace Civilization.Net
             _hasHome = true;
             PlacedHomeOwners.Add(OwnerClientId);
             PlacedHomes.Add(footprint);
+            PlacedHomePlacements[OwnerClientId] = new HomePlacement(position, rotation, homeDefinition.VisualSize);
+        }
+
+        /// <summary>
+        /// Server-only lookup for the home placement of a player, used for death respawn.
+        /// </summary>
+        public static bool TryGetServerHomePlacement(
+            ulong ownerId,
+            out Vector3 position,
+            out Quaternion rotation,
+            out Vector3 visualSize)
+        {
+            if (PlacedHomePlacements.TryGetValue(ownerId, out HomePlacement placement))
+            {
+                position = placement.Position;
+                rotation = placement.Rotation;
+                visualSize = placement.VisualSize;
+                return true;
+            }
+
+            position = default;
+            rotation = Quaternion.identity;
+            visualSize = Vector3.zero;
+            return false;
         }
 
         private void RejectPlacement(string reason, bool isConfigurationError = false)
@@ -231,6 +257,7 @@ namespace Civilization.Net
         {
             PlacedHomes.Clear();
             PlacedHomeOwners.Clear();
+            PlacedHomePlacements.Clear();
         }
 
         private static HomeFootprint CreateFootprint(Vector3 position, Quaternion rotation, Vector3 visualSize)
@@ -296,6 +323,20 @@ namespace Civilization.Net
             return float.IsFinite(value.x) &&
                    float.IsFinite(value.y) &&
                    float.IsFinite(value.z);
+        }
+
+        private readonly struct HomePlacement
+        {
+            public HomePlacement(Vector3 position, Quaternion rotation, Vector3 visualSize)
+            {
+                Position = position;
+                Rotation = rotation;
+                VisualSize = visualSize;
+            }
+
+            public Vector3 Position { get; }
+            public Quaternion Rotation { get; }
+            public Vector3 VisualSize { get; }
         }
 
         private readonly struct HomeFootprint
