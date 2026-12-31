@@ -69,6 +69,23 @@ namespace Civilization.Net
             }
         }
 
+        public bool TrySpend(string itemId, int amount)
+        {
+            if (!IsServer || _bag == null || string.IsNullOrEmpty(itemId) || amount < 0)
+            {
+                return false;
+            }
+
+            int index = Array.IndexOf(Ids, itemId);
+            if (index < 0 || index >= _bag.Count || _bag[index] < amount)
+            {
+                return false;
+            }
+
+            _bag[index] -= amount;
+            return true;
+        }
+
         [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
         private void RequestGatherRpc()
         {
