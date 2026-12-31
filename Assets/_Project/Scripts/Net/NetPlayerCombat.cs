@@ -1,3 +1,4 @@
+using Civilization.Core;
 using Unity.Netcode;
 using UnityEngine;
 using UnityEngine.InputSystem;
@@ -15,9 +16,17 @@ namespace Civilization.Net
         private const float RespawnClearance = 1f;
         private const float GroundProbeUp = 50f;
         private const float GroundProbeDown = 100f;
+        private const float MaxEnergy = 100f;
+        private const float BerryEnergyRestore = 20f;
+        private const float HealingHerbHealthRestore = 25f;
 
         private readonly NetworkVariable<float> _health = new NetworkVariable<float>(
             NetCombatRules.MaxHealth,
+            NetworkVariableReadPermission.Everyone,
+            NetworkVariableWritePermission.Server);
+
+        private readonly NetworkVariable<float> _energy = new NetworkVariable<float>(
+            MaxEnergy,
             NetworkVariableReadPermission.Everyone,
             NetworkVariableWritePermission.Server);
 
@@ -29,6 +38,8 @@ namespace Civilization.Net
 
         public float Health => _health.Value;
         public float MaxHealth => NetCombatRules.MaxHealth;
+        public float Energy => _energy.Value;
+        public float MaxEnergyValue => MaxEnergy;
         public bool IsAlive => _health.Value > 0f;
 
         public override void OnNetworkSpawn()
@@ -41,6 +52,7 @@ namespace Civilization.Net
             }
 
             _health.Value = NetCombatRules.MaxHealth;
+            _energy.Value = MaxEnergy;
             _comboIndex = 0;
             _lastAttackTime = float.NegativeInfinity;
             _initialPosition = transform.position;
@@ -58,6 +70,44 @@ namespace Civilization.Net
             if (keyboard != null && keyboard.jKey.wasPressedThisFrame)
             {
                 RequestAttackRpc();
+            }
+
+            if (keyboard != null && keyboard.digit1Key.wasPressedThisFrame)
+            {
+                RequestEatBerriesRpc();
+            }
+
+            if (keyboard != null && keyboard.digit2Key.wasPressedThisFrame)
+            {
+                RequestUseHealingHerbRpc();
+            }
+        }
+
+        [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
+        private void RequestEatBerriesRpc()
+        {
+            if (!IsServer || !IsSpawned || !IsAlive || _resourceGatherer == null || _energy.Value >= MaxEnergy)
+            {
+                return;
+            }
+
+            if (_resourceGatherer.TrySpend(ItemIds.Berries, 1))
+            {
+                _energy.Value = Mathf.Min(MaxEnergy, _energy.Value + BerryEnergyRestore);
+            }
+        }
+
+        [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
+        private void RequestUseHealingHerbRpc()
+        {
+            if (!IsServer || !IsSpawned || !IsAlive || _resourceGatherer == null || _health.Value >= NetCombatRules.MaxHealth)
+            {
+                return;
+            }
+
+            if (_resourceGatherer.TrySpend(ItemIds.HealingHerb, 1))
+            {
+                _health.Value = Mathf.Min(NetCombatRules.MaxHealth, _health.Value + HealingHerbHealthRestore);
             }
         }
 
@@ -135,6 +185,7 @@ namespace Civilization.Net
         {
             Vector3 respawnPosition = ResolveRespawnPosition();
             _health.Value = NetCombatRules.MaxHealth;
+            _energy.Value = MaxEnergy;
             transform.position = respawnPosition;
 
             if (IsOwner)
@@ -339,13 +390,17 @@ namespace Civilization.Net
             int resourceCount = NetResourceGatherer.ResourceCount;
             float x = Screen.width - width - 20f;
             float y = 20f;
-            float height = 24f + 22f + resourceCount * rowHeight + 8f;
+            float height = 24f + 44f + resourceCount * rowHeight + 8f;
             GUI.Box(new Rect(x, y, width, height), "Player");
 
             float lineY = y + 24f;
             GUI.Label(
                 new Rect(x + 10f, lineY, width - 20f, 22f),
                 $"Health: {_health.Value:0}/{MaxHealth:0}");
+            lineY += 22f;
+            GUI.Label(
+                new Rect(x + 10f, lineY, width - 20f, 22f),
+                $"Energy: {_energy.Value:0}/{MaxEnergy:0}");
             lineY += 22f;
 
             for (int i = 0; i < resourceCount; i++)
