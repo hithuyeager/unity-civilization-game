@@ -669,6 +669,9 @@ GameObject:
   - component: {fileID: 628709550}
   - component: {fileID: 628709551}
   - component: {fileID: 628709552}
+  - component: {fileID: 628709553}
+  - component: {fileID: 628709555}
+  - component: {fileID: 628709554}
   m_Layer: 0
   m_Name: Day Night Cycle
   m_TagString: Untagged
@@ -698,14 +701,14 @@ MonoBehaviour:
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
   m_GameObject: {fileID: 628709549}
-  m_Enabled: 1
+  m_Enabled: 0
   m_EditorHideFlags: 0
   m_Script: {fileID: 11500000, guid: ec2d6bed71306df4fb4be11c9a9ff2ab, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Project.Gameplay::Civilization.DayNight.DayNightManager
-  dayDurationSeconds: 300
-  nightDurationSeconds: 90
-  warningDurationSeconds: 30
+  dayDurationSeconds: 20
+  nightDurationSeconds: 20
+  warningDurationSeconds: 10
 --- !u!114 &628709552
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -713,7 +716,7 @@ MonoBehaviour:
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
   m_GameObject: {fileID: 628709549}
-  m_Enabled: 1
+  m_Enabled: 0
   m_EditorHideFlags: 0
   m_Script: {fileID: 11500000, guid: 642dabee5862b9b4ebe82f4d77883b51, type: 3}
   m_Name: 
@@ -729,6 +732,77 @@ MonoBehaviour:
   dayAmbientColor: {r: 0.55, g: 0.58, b: 0.62, a: 1}
   warningAmbientColor: {r: 0.42, g: 0.35, b: 0.34, a: 1}
   nightAmbientColor: {r: 0.1, g: 0.13, b: 0.24, a: 1}
+--- !u!114 &628709553
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 628709549}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: d5a57f767e5e46a458fc5d3c628d0cbb, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Unity.Netcode.Runtime::Unity.Netcode.NetworkObject
+  GlobalObjectIdHash: 944664703
+  InScenePlacedSourceGlobalObjectIdHash: 0
+  GhostObject: {fileID: 0}
+  HasGhost: 0
+  HadBridge: 0
+  m_InScenePlacedDisabledByDefault: 0
+  DeferredDespawnTick: 0
+  Ownership: 1
+  AlwaysReplicateAsRoot: 0
+  SynchronizeTransform: 1
+  m_InScenePlaced: 1
+  ActiveSceneSynchronization: 0
+  SceneMigrationSynchronization: 0
+  SpawnWithObservers: 1
+  DontDestroyWithOwner: 0
+  AutoObjectParentSync: 1
+  SyncOwnerTransformWhenParented: 1
+  AllowOwnerToParent: 0
+  NetworkObjectBridge: {fileID: 0}
+--- !u!114 &628709554
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 628709549}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 4ac006b092a2417ab44ef1572f36a5b6, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Project.Gameplay::Civilization.Net.NetDayNightLighting
+  dayNightManager: {fileID: 628709555}
+  directionalLight: {fileID: 410087040}
+  transitionSeconds: 2
+  dayLightColor: {r: 1, g: 0.97, b: 0.9, a: 1}
+  dayLightIntensity: 1.25
+  warningLightColor: {r: 1, g: 0.72, b: 0.48, a: 1}
+  warningLightIntensity: 0.9
+  nightLightColor: {r: 0.2, g: 0.28, b: 0.55, a: 1}
+  nightLightIntensity: 0.28
+  dayAmbientColor: {r: 0.55, g: 0.58, b: 0.62, a: 1}
+  warningAmbientColor: {r: 0.42, g: 0.35, b: 0.34, a: 1}
+  nightAmbientColor: {r: 0.1, g: 0.13, b: 0.24, a: 1}
+--- !u!114 &628709555
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 628709549}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: c97148beaa8a4638b1818f47fe834cba, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Project.Gameplay::Civilization.Net.NetDayNightManager
+  ShowTopMostFoldoutHeaderGroup: 1
+  dayDurationSeconds: 20
+  nightDurationSeconds: 20
+  warningDurationSeconds: 10
 --- !u!1001 &714771242
 PrefabInstance:
   m_ObjectHideFlags: 0

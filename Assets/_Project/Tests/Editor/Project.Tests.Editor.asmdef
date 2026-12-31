@@ -4,6 +4,8 @@
     "references": [
         "Project.Core",
         "Project.Gameplay",
+        "Project.Editor",
+        "Unity.Netcode.Runtime",
         "UnityEngine.TestRunner",
         "UnityEditor.TestRunner"
     ],

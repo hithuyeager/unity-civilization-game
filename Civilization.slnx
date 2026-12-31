@@ -1,7 +1,7 @@
 ﻿<Solution>
   <Project Path="Project.Gameplay.csproj" />
-  <Project Path="Project.Editor.csproj" />
   <Project Path="Project.Tests.Editor.csproj" />
+  <Project Path="Project.Editor.csproj" />
   <Project Path="Project.Core.csproj" />
   <Project Path="Project.Tests.PlayMode.csproj" />
 </Solution>
