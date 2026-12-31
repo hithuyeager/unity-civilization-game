@@ -160,7 +160,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 16941dba00d5ce54b9a8fbdd1f07e825, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Project.Gameplay::Civilization.Player.ThirdPersonLandMover
-  moveSpeed: 7
+  moveSpeed: 10
   mountedMoveSpeed: 12
   sprintMultiplier: 1.45
   turnSpeed: 12
