@@ -107,6 +107,54 @@ namespace Civilization.Net
     }
 
     /// <summary>
+    /// One server-owned house reserve zone replicated to every client, including late joiners.
+    /// </summary>
+    public struct NetLandHouseState : INetworkSerializable, IEquatable<NetLandHouseState>
+    {
+        public ulong OwnerId;
+        public int Q;
+        public int R;
+        public int ColorIndex;
+
+        public NetLandHouseState(ulong ownerId, HexCoord coord, int colorIndex)
+        {
+            OwnerId = ownerId;
+            Q = coord.q;
+            R = coord.r;
+            ColorIndex = colorIndex;
+        }
+
+        public HexCoord Coord => new HexCoord(Q, R);
+
+        public void NetworkSerialize<T>(BufferSerializer<T> serializer)
+            where T : IReaderWriter
+        {
+            serializer.SerializeValue(ref OwnerId);
+            serializer.SerializeValue(ref Q);
+            serializer.SerializeValue(ref R);
+            serializer.SerializeValue(ref ColorIndex);
+        }
+
+        public bool Equals(NetLandHouseState other)
+        {
+            return OwnerId == other.OwnerId &&
+                   Q == other.Q &&
+                   R == other.R &&
+                   ColorIndex == other.ColorIndex;
+        }
+
+        public override bool Equals(object obj)
+        {
+            return obj is NetLandHouseState other && Equals(other);
+        }
+
+        public override int GetHashCode()
+        {
+            return HashCode.Combine(OwnerId, Q, R, ColorIndex);
+        }
+    }
+
+    /// <summary>
     /// Server-authoritative per-player hex ownership with replicated owner-coloured overlays.
     /// </summary>
     [DisallowMultipleComponent]
@@ -119,6 +167,8 @@ namespace Civilization.Net
         private const float OverlayAlpha = 0.58f;
         private const float OverlayRadiusScale = 0.96f;
         private const float OverlayHeightOffset = 0.03f;
+        private const float ZoneOutlineWidth = 0.75f;
+        private const float ZoneOutlineHeightOffset = 0.08f;
 
         private static readonly Color[] OwnerColors =
         {
@@ -150,12 +200,16 @@ namespace Civilization.Net
 
         private NetworkList<NetLandHexState> _ownedHexes;
         private NetworkList<NetLandGateState> _gateStates;
+        private NetworkList<NetLandHouseState> _houseStates;
         private readonly Dictionary<HexCoord, NetLandHexState> _ownership = new();
         private readonly Dictionary<ulong, WallEdgeKey> _gateKeys = new();
+        private readonly Dictionary<ulong, HexCoord> _houseCenters = new();
         private readonly HashSet<ulong> _warnedNoGateOwners = new();
         private readonly Dictionary<int, Material> _overlayMaterials = new();
+        private readonly Dictionary<int, Material> _zoneMaterials = new();
         private readonly List<Mesh> _overlayMeshes = new();
         private GameObject _overlayRoot;
+        private GameObject _zoneRoot;
         private bool _suppressGateRefresh;
 
         public event Action LandStateChanged;
@@ -171,6 +225,10 @@ namespace Civilization.Net
                 NetworkVariableReadPermission.Everyone,
                 NetworkVariableWritePermission.Server);
             _gateStates = new NetworkList<NetLandGateState>(
+                default,
+                NetworkVariableReadPermission.Everyone,
+                NetworkVariableWritePermission.Server);
+            _houseStates = new NetworkList<NetLandHouseState>(
                 default,
                 NetworkVariableReadPermission.Everyone,
                 NetworkVariableWritePermission.Server);
@@ -191,12 +249,20 @@ namespace Civilization.Net
                 {
                     _gateStates.Clear();
                 }
+
+                if (_houseStates.Count > 0)
+                {
+                    _houseStates.Clear();
+                }
             }
 
             _ownedHexes.OnListChanged += HandleOwnedHexesChanged;
             _gateStates.OnListChanged += HandleGateStatesChanged;
+            _houseStates.OnListChanged += HandleHouseStatesChanged;
             _warnedNoGateOwners.Clear();
+            RefreshHouseStates();
             RefreshState();
+            RebuildZoneOutlines();
         }
 
         public override void OnNetworkDespawn()
@@ -211,22 +277,36 @@ namespace Civilization.Net
                 _gateStates.OnListChanged -= HandleGateStatesChanged;
             }
 
+            if (_houseStates != null)
+            {
+                _houseStates.OnListChanged -= HandleHouseStatesChanged;
+            }
+
             LandStateCleared?.Invoke();
             _ownership.Clear();
             _gateKeys.Clear();
+            _houseCenters.Clear();
             _warnedNoGateOwners.Clear();
             DestroyOverlays();
+            DestroyZoneOutlines();
         }
 
         public override void OnDestroy()
         {
             DestroyOverlays();
+            DestroyZoneOutlines();
             foreach (KeyValuePair<int, Material> entry in _overlayMaterials)
             {
                 DestroyRuntimeObject(entry.Value);
             }
 
             _overlayMaterials.Clear();
+            foreach (KeyValuePair<int, Material> entry in _zoneMaterials)
+            {
+                DestroyRuntimeObject(entry.Value);
+            }
+
+            _zoneMaterials.Clear();
             base.OnDestroy();
         }
 
@@ -275,11 +355,19 @@ namespace Civilization.Net
                 return false;
             }
 
-            return true;
+            return NetLandRules.TryValidateHousePlacement(
+                coord,
+                ownerId,
+                CountOwnedBy(ownerId),
+                ValidateTileExists,
+                hexGrid.NeighborDirections,
+                _houseCenters,
+                out rejection);
         }
 
         /// <summary>
-        /// Server-only: claims the house hex for free. Existing land owned by the same player is kept.
+        /// Server-only: claims the house hex for free and publishes its reserved radius.
+        /// Existing land owned by the same player is kept.
         /// </summary>
         public bool ClaimHexForHouse(ulong ownerId, HexCoord coord, out string rejection)
         {
@@ -288,14 +376,24 @@ namespace Civilization.Net
                 return false;
             }
 
-            if (_ownership.ContainsKey(coord))
+            if (_houseCenters.TryGetValue(ownerId, out HexCoord existingHouse) && existingHouse.Equals(coord))
             {
                 return true;
             }
 
             int colorIndex = GetOrAssignColorIndex(ownerId);
-            _ownedHexes.Add(new NetLandHexState(coord, ownerId, colorIndex));
-            Debug.Log($"[NetLand] House placement claimed hex {coord} for player {ownerId} for free.");
+            if (!_ownership.ContainsKey(coord))
+            {
+                var ownedState = new NetLandHexState(coord, ownerId, colorIndex);
+                _ownedHexes.Add(ownedState);
+                _ownership[coord] = ownedState;
+            }
+
+            _houseStates.Add(new NetLandHouseState(ownerId, coord, colorIndex));
+            _houseCenters[ownerId] = coord;
+            Debug.Log(
+                $"[NetLand] House placement claimed hex {coord} for player {ownerId} for free " +
+                $"with a reserve radius of {NetLandRules.HouseReserveRadius} hexes.");
             return true;
         }
 
@@ -332,25 +430,23 @@ namespace Civilization.Net
                 return RejectBuy(buyerId, "the land manager is not running on the server.", out rejection);
             }
 
-            if (hexGrid == null || !hexGrid.Tiles.ContainsKey(coord))
+            if (hexGrid == null)
             {
-                return RejectBuy(buyerId, $"hex {coord} is outside the playable grid.", out rejection);
+                return RejectBuy(buyerId, "the hex grid is not available on the server.", out rejection);
             }
 
-            if (_ownership.TryGetValue(coord, out NetLandHexState existing))
-            {
-                string reason = existing.OwnerId == buyerId
-                    ? $"you already own hex {coord}."
-                    : $"hex {coord} is already owned by player {existing.OwnerId}.";
-                return RejectBuy(buyerId, reason, out rejection);
-            }
-
-            if (!LandPurchaseRules.IsAdjacentToOwnedHex(
+            if (!NetLandRules.TryValidatePurchase(
                     coord,
+                    buyerId,
+                    CountOwnedBy(buyerId),
+                    ValidateTileExists,
+                    GetOwnerOrNull,
+                    neighbor => IsOwnedBy(neighbor, buyerId),
                     hexGrid.NeighborDirections,
-                    neighbor => IsOwnedBy(neighbor, buyerId)))
+                    _houseCenters,
+                    out string ruleRejection))
             {
-                return RejectBuy(buyerId, $"hex {coord} is not adjacent to your own land.", out rejection);
+                return RejectBuy(buyerId, ruleRejection, out rejection);
             }
 
             if (!ResourceCosts.AreNonNegative(goldCost, woodCost))
@@ -375,7 +471,9 @@ namespace Civilization.Net
             }
 
             int colorIndex = GetOrAssignColorIndex(buyerId);
-            _ownedHexes.Add(new NetLandHexState(coord, buyerId, colorIndex));
+            var purchasedState = new NetLandHexState(coord, buyerId, colorIndex);
+            _ownedHexes.Add(purchasedState);
+            _ownership[coord] = purchasedState;
             Debug.Log(
                 $"[NetLand] Player {buyerId} bought hex {coord} for {goldCost} Gold and {woodCost} Wood " +
                 "from their clan store.");
@@ -458,6 +556,30 @@ namespace Civilization.Net
             return _ownership.TryGetValue(coord, out NetLandHexState state) && state.OwnerId == ownerId;
         }
 
+        private bool ValidateTileExists(HexCoord coord)
+        {
+            return hexGrid != null && hexGrid.Tiles.ContainsKey(coord);
+        }
+
+        private ulong? GetOwnerOrNull(HexCoord coord)
+        {
+            return _ownership.TryGetValue(coord, out NetLandHexState state) ? state.OwnerId : (ulong?)null;
+        }
+
+        private int CountOwnedBy(ulong ownerId)
+        {
+            int count = 0;
+            for (int i = 0; i < _ownedHexes.Count; i++)
+            {
+                if (_ownedHexes[i].OwnerId == ownerId)
+                {
+                    count++;
+                }
+            }
+
+            return count;
+        }
+
         private int GetOrAssignColorIndex(ulong ownerId)
         {
             for (int i = 0; i < _ownedHexes.Count; i++)
@@ -511,6 +633,27 @@ namespace Civilization.Net
             }
 
             RefreshState();
+        }
+
+        private void HandleHouseStatesChanged(NetworkListEvent<NetLandHouseState> changeEvent)
+        {
+            RefreshHouseStates();
+            RebuildZoneOutlines();
+        }
+
+        private void RefreshHouseStates()
+        {
+            _houseCenters.Clear();
+            if (_houseStates == null)
+            {
+                return;
+            }
+
+            for (int i = 0; i < _houseStates.Count; i++)
+            {
+                NetLandHouseState state = _houseStates[i];
+                _houseCenters[state.OwnerId] = state.Coord;
+            }
         }
 
         private void RefreshState()
@@ -831,6 +974,163 @@ namespace Civilization.Net
             }
 
             _overlayMeshes.Clear();
+        }
+
+        private void RebuildZoneOutlines()
+        {
+            DestroyZoneOutlines();
+            if (hexGrid == null || _houseStates == null || _houseStates.Count == 0)
+            {
+                return;
+            }
+
+            float height = HexGridManager.RegionGroundY + ZoneOutlineHeightOffset;
+            for (int i = 0; i < _houseStates.Count; i++)
+            {
+                NetLandHouseState house = _houseStates[i];
+                if (!hexGrid.Tiles.ContainsKey(house.Coord))
+                {
+                    continue;
+                }
+
+                List<Vector3> positions = BuildZoneOutlinePositions(house.Coord, height);
+                if (positions.Count < 3)
+                {
+                    continue;
+                }
+
+                if (_zoneRoot == null)
+                {
+                    _zoneRoot = new GameObject("Net House Reserve Zones");
+                }
+
+                var zoneObject = new GameObject($"House Reserve {house.OwnerId}");
+                zoneObject.transform.SetParent(_zoneRoot.transform, false);
+
+                LineRenderer line = zoneObject.AddComponent<LineRenderer>();
+                line.useWorldSpace = true;
+                line.loop = true;
+                line.positionCount = positions.Count;
+                line.SetPositions(positions.ToArray());
+                line.widthMultiplier = ZoneOutlineWidth;
+                line.alignment = LineAlignment.View;
+                line.textureMode = LineTextureMode.Stretch;
+                line.numCornerVertices = 2;
+                line.numCapVertices = 2;
+                line.shadowCastingMode = ShadowCastingMode.Off;
+                line.receiveShadows = false;
+                line.sharedMaterial = GetZoneMaterial(house.ColorIndex);
+
+                Color color = GetOwnerColor(house.ColorIndex);
+                color.a = 1f;
+                line.startColor = color;
+                line.endColor = color;
+            }
+        }
+
+        private List<Vector3> BuildZoneOutlinePositions(HexCoord houseCenter, float height)
+        {
+            var zone = new HashSet<HexCoord>();
+            for (int dq = -NetLandRules.HouseReserveRadius; dq <= NetLandRules.HouseReserveRadius; dq++)
+            {
+                for (int dr = -NetLandRules.HouseReserveRadius; dr <= NetLandRules.HouseReserveRadius; dr++)
+                {
+                    var coord = new HexCoord(houseCenter.q + dq, houseCenter.r + dr);
+                    if (coord.DistanceTo(houseCenter) <= NetLandRules.HouseReserveRadius &&
+                        hexGrid.Tiles.ContainsKey(coord))
+                    {
+                        zone.Add(coord);
+                    }
+                }
+            }
+
+            var points = new List<Vector3>(zone.Count);
+            IReadOnlyList<HexCoord> directions = hexGrid.NeighborDirections;
+            foreach (HexCoord coord in zone)
+            {
+                Vector3 tileCenter = hexGrid.HexToWorld(coord);
+                for (int edgeIndex = 0; edgeIndex < directions.Count; edgeIndex++)
+                {
+                    HexCoord direction = directions[edgeIndex];
+                    var neighbor = new HexCoord(coord.q + direction.q, coord.r + direction.r);
+                    if (zone.Contains(neighbor))
+                    {
+                        continue;
+                    }
+
+                    TerritoryGeometry.GetHexEdgeGeometry(
+                        tileCenter,
+                        hexGrid.HexRadius,
+                        edgeIndex,
+                        out Vector3 start,
+                        out _,
+                        out _,
+                        out _);
+                    start.y = height;
+                    points.Add(start);
+                }
+            }
+
+            Vector3 zoneCenter = hexGrid.HexToWorld(houseCenter);
+            points.Sort((first, second) =>
+            {
+                float firstAngle = Mathf.Atan2(first.z - zoneCenter.z, first.x - zoneCenter.x);
+                float secondAngle = Mathf.Atan2(second.z - zoneCenter.z, second.x - zoneCenter.x);
+                int angleComparison = firstAngle.CompareTo(secondAngle);
+                if (angleComparison != 0)
+                {
+                    return angleComparison;
+                }
+
+                float firstDistance = (first - zoneCenter).sqrMagnitude;
+                float secondDistance = (second - zoneCenter).sqrMagnitude;
+                return firstDistance.CompareTo(secondDistance);
+            });
+            return points;
+        }
+
+        private Material GetZoneMaterial(int colorIndex)
+        {
+            if (_zoneMaterials.TryGetValue(colorIndex, out Material existing))
+            {
+                return existing;
+            }
+
+            Shader shader = Shader.Find("Universal Render Pipeline/Unlit")
+                ?? Shader.Find("Universal Render Pipeline/Lit")
+                ?? Shader.Find("Unlit/Color")
+                ?? Shader.Find("Sprites/Default");
+            var material = new Material(shader)
+            {
+                name = $"Net House Reserve {colorIndex}"
+            };
+
+            Color color = GetOwnerColor(colorIndex);
+            color.a = 1f;
+            if (material.HasProperty("_BaseColor"))
+            {
+                material.SetColor("_BaseColor", color);
+            }
+
+            if (material.HasProperty("_Color"))
+            {
+                material.SetColor("_Color", color);
+            }
+
+            _zoneMaterials.Add(colorIndex, material);
+            return material;
+        }
+
+        private void DestroyZoneOutlines()
+        {
+            if (_zoneRoot == null)
+            {
+                return;
+            }
+
+            _zoneRoot.SetActive(false);
+            DestroyRuntimeObject(_zoneRoot);
+            _zoneRoot = null;
         }
 
         private void ResolveGrid()
