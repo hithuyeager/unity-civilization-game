@@ -109,6 +109,24 @@ namespace Civilization.Net
                 return;
             }
 
+            NetNpcSpawner npcSpawner = manager.GetComponent<NetNpcSpawner>();
+            if (npcSpawner == null)
+            {
+                npcSpawner = FindAnyObjectByType<NetNpcSpawner>();
+            }
+
+            if (npcSpawner == null)
+            {
+                RejectPlacement("the NPC spawner is not available on the server.", true);
+                return;
+            }
+
+            if (!npcSpawner.TryValidateConfiguration(out string npcConfigurationError))
+            {
+                RejectPlacement(npcConfigurationError, true);
+                return;
+            }
+
             Vector3 forward = GetFlatForward();
             Vector3 groundPosition = transform.position + forward * placementDistance;
             groundPosition.y = transform.position.y;
@@ -163,6 +181,8 @@ namespace Civilization.Net
                     claimRejection,
                     this);
             }
+
+            npcSpawner.SpawnNpcsForHouse(position, OwnerClientId);
 
             _hasHome = true;
             PlacedHomeOwners.Add(OwnerClientId);
