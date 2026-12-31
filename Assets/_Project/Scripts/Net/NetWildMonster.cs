@@ -16,6 +16,7 @@ namespace Civilization.Net
         private const string SphereVisualName = "VisualSphere";
         private const float MaxSpawnTargetAttempts = 12f;
         private const float ReachedTargetSqr = 0.01f;
+        private const float CaptureThreshold = 0.35f;
 
         private readonly NetworkVariable<int> _species = new NetworkVariable<int>(
             (int)MonsterSpecies.Dog,
@@ -52,6 +53,7 @@ namespace Civilization.Net
         private float _fleeTimer;
         private bool _isFleeing;
         private bool _isDead;
+        private bool _isCaptured;
         private Vector3 _fleeFromPosition;
         private bool _isWindingUp;
         private float _windUpRemaining;
@@ -67,7 +69,38 @@ namespace Civilization.Net
         public MonsterSpecies Species => (MonsterSpecies)_species.Value;
         public float CurrentHp => _hp.Value;
         public float MaxHp => _maxHp.Value;
-        public bool IsAlive => IsSpawned && !_isDead && _hp.Value > 0f;
+        public bool IsAlive => IsSpawned && !_isDead && !_isCaptured && _hp.Value > 0f;
+
+        public bool CanBeCaptured =>
+            IsServer &&
+            IsSpawned &&
+            !_isDead &&
+            !_isCaptured &&
+            Species != MonsterSpecies.Horse &&
+            _maxHp.Value > 0f &&
+            (double)_hp.Value / _maxHp.Value <= (double)CaptureThreshold;
+
+        /// <summary>
+        /// Server-only capture entry point. Removes the monster immediately so no other player can capture it.
+        /// </summary>
+        public bool TryCapture()
+        {
+            if (!CanBeCaptured)
+            {
+                return false;
+            }
+
+            _isCaptured = true;
+            _isFleeing = false;
+            _isWindingUp = false;
+            _target = null;
+            if (NetworkObject != null && NetworkObject.IsSpawned)
+            {
+                NetworkObject.Despawn(true);
+            }
+
+            return true;
+        }
 
         private void Awake()
         {

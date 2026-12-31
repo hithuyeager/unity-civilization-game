@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using Civilization.Core;
 using Unity.Netcode;
 using UnityEngine;
@@ -23,6 +24,16 @@ namespace Civilization.Net
         private const float TeleportCastSeconds = 5f;
         private const float CastMoveTolerance = 0.1f;
         private const float CastJumpTolerance = 0.08f;
+        private const float WildCaptureRange = 4f;
+        private const float CaptureMessageSeconds = 3f;
+
+        private readonly NetworkList<int> _capturedSpecies = new NetworkList<int>(
+            default,
+            NetworkVariableReadPermission.Everyone,
+            NetworkVariableWritePermission.Server);
+
+        private string _captureMessage;
+        private float _captureMessageUntil;
 
         private readonly NetworkVariable<float> _health = new NetworkVariable<float>(
             NetCombatRules.MaxHealth,
@@ -74,6 +85,7 @@ namespace Civilization.Net
             _hasInitialPosition = true;
             _isTeleportCasting = false;
             _teleportCastRemaining.Value = 0f;
+            _capturedSpecies.Clear();
         }
 
         private void Update()
@@ -118,6 +130,86 @@ namespace Civilization.Net
             {
                 RequestStartTeleportCastRpc();
             }
+
+            if (keyboard.cKey.wasPressedThisFrame)
+            {
+                RequestCaptureWildMonsterRpc();
+            }
+        }
+
+        [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
+        private void RequestCaptureWildMonsterRpc()
+        {
+            if (!IsServer || !IsSpawned || !IsAlive)
+            {
+                return;
+            }
+
+            NetWildMonster nearestAny = null;
+            NetWildMonster nearestCapturable = null;
+            float rangeSqr = WildCaptureRange * WildCaptureRange;
+            float nearestAnySqr = rangeSqr;
+            float nearestCapturableSqr = rangeSqr;
+            Vector3 origin = transform.position;
+            NetWildMonster[] monsters = FindObjectsByType<NetWildMonster>(FindObjectsInactive.Exclude);
+
+            for (int i = 0; i < monsters.Length; i++)
+            {
+                NetWildMonster monster = monsters[i];
+                if (monster == null || !monster.IsSpawned || !monster.IsAlive)
+                {
+                    continue;
+                }
+
+                if (monster.Species == Civilization.Monsters.MonsterSpecies.Horse)
+                {
+                    continue;
+                }
+
+                float distanceSquared = (monster.transform.position - origin).sqrMagnitude;
+                if (distanceSquared > rangeSqr)
+                {
+                    continue;
+                }
+
+                if (distanceSquared <= nearestAnySqr)
+                {
+                    nearestAnySqr = distanceSquared;
+                    nearestAny = monster;
+                }
+
+                if (monster.CanBeCaptured && distanceSquared <= nearestCapturableSqr)
+                {
+                    nearestCapturableSqr = distanceSquared;
+                    nearestCapturable = monster;
+                }
+            }
+
+            if (nearestCapturable == null)
+            {
+                ShowCaptureMessageRpc(
+                    nearestAny != null
+                        ? "Monster is not weakened enough to capture."
+                        : "No weakened wild monster in range.");
+                return;
+            }
+
+            var species = nearestCapturable.Species;
+            if (!nearestCapturable.TryCapture())
+            {
+                ShowCaptureMessageRpc("Monster is not weakened enough to capture.");
+                return;
+            }
+
+            _capturedSpecies.Add((int)species);
+            ShowCaptureMessageRpc($"Captured {NetCombatRules.GetDisplayName(species)}!");
+        }
+
+        [Rpc(SendTo.Owner, InvokePermission = RpcInvokePermission.Server)]
+        private void ShowCaptureMessageRpc(string message)
+        {
+            _captureMessage = message;
+            _captureMessageUntil = Time.time + CaptureMessageSeconds;
         }
 
         [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
@@ -609,7 +701,9 @@ namespace Civilization.Net
             float x = Screen.width - width - 20f;
             float y = 20f;
             bool showCast = _teleportCastRemaining.Value > 0f;
-            float height = 24f + 44f + (showCast ? 22f : 0f) + resourceCount * rowHeight + 8f;
+            bool showMessage = !string.IsNullOrEmpty(_captureMessage) && Time.time < _captureMessageUntil;
+            float height = 24f + 66f + (showCast ? 22f : 0f) + (showMessage ? 22f : 0f) +
+                           resourceCount * rowHeight + 8f;
             GUI.Box(new Rect(x, y, width, height), "Player");
 
             float lineY = y + 24f;
@@ -621,11 +715,22 @@ namespace Civilization.Net
                 new Rect(x + 10f, lineY, width - 20f, 22f),
                 $"Energy: {_energy.Value:0}/{MaxEnergy:0}");
             lineY += 22f;
+            GUI.Label(
+                new Rect(x + 10f, lineY, width - 20f, 22f),
+                $"Captured: {_capturedSpecies.Count}");
+            lineY += 22f;
             if (showCast)
             {
                 GUI.Label(
                     new Rect(x + 10f, lineY, width - 20f, 22f),
                     $"Teleporting home in {Mathf.CeilToInt(_teleportCastRemaining.Value)}s");
+                lineY += 22f;
+            }
+            if (showMessage)
+            {
+                GUI.Label(
+                    new Rect(x + 10f, lineY, width - 20f, 22f),
+                    _captureMessage);
                 lineY += 22f;
             }
 
