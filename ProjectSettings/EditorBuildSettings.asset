@@ -11,5 +11,8 @@ EditorBuildSettings:
   - enabled: 1
     path: Assets/Scenes/NetSpike.unity
     guid: c9bdd295d4d26ca4292e11c6013f6975
+  - enabled: 1
+    path: Assets/Scenes/NetWorld.unity
+    guid: 8a64e74b2d4f819458e335436c743ef0
   m_configObjects:
     com.unity.input.settings.actions: {fileID: -944628639613478452, guid: 052faaac586de48259a63d0c4782560b, type: 3}
