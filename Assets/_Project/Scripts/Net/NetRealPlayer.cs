@@ -19,6 +19,7 @@ namespace Civilization.Net
                     {
                         mover.SetEnergyProvider(new CombatEnergyProvider(combat));
                     }
+                    mover.SetNetworkMountedControl(true);
                     mover.enabled = true;
                 }
 

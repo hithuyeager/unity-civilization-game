@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using Civilization.Core;
+using Civilization.Player;
 using Unity.Netcode;
 using UnityEngine;
 using UnityEngine.InputSystem;
@@ -47,6 +48,7 @@ namespace Civilization.Net
             "N - Place NPC house",
             "K - Cycle NPC gather resource",
             "G - Place Stable",
+            "V - Mount / Dismount horse",
             "L - Buy standing hex",
             "R - Repair nearest wall",
             "U - Upgrade clan",
@@ -82,6 +84,11 @@ namespace Civilization.Net
             NetworkVariableReadPermission.Everyone,
             NetworkVariableWritePermission.Server);
 
+        private readonly NetworkVariable<bool> _isMounted = new NetworkVariable<bool>(
+            false,
+            NetworkVariableReadPermission.Everyone,
+            NetworkVariableWritePermission.Server);
+
         private int _comboIndex;
         private float _lastAttackTime = float.NegativeInfinity;
         private float _respawnProtectedUntil = float.NegativeInfinity;
@@ -90,6 +97,8 @@ namespace Civilization.Net
         private NetResourceGatherer _resourceGatherer;
         private NetLandPlayer _landPlayer;
         private NetBuilder _builder;
+        private ThirdPersonLandMover _mover;
+        private GameObject _mountedVisual;
         private bool _isTeleportCasting;
         private float _teleportCastEndTime;
         private Vector3 _teleportCastAnchor;
@@ -139,6 +148,7 @@ namespace Civilization.Net
             _energy.Value = Mathf.Max(0f, _energy.Value - amount);
         }
         public bool IsAlive => _health.Value > 0f;
+        public bool IsMounted => _isMounted.Value;
         public bool IsRespawnProtected => Time.time < _respawnProtectedUntil;
 
         public void ShowClanMessage(string message)
@@ -154,6 +164,14 @@ namespace Civilization.Net
             _resourceGatherer = GetComponent<NetResourceGatherer>();
             _landPlayer = GetComponent<NetLandPlayer>();
             _builder = GetComponent<NetBuilder>();
+            _mover = GetComponent<ThirdPersonLandMover>();
+
+            _isMounted.OnValueChanged += HandleMountedChanged;
+            RefreshMountedVisual(_isMounted.Value);
+            if (IsOwner && _mover != null)
+            {
+                _mover.SetNetworkMounted(_isMounted.Value);
+            }
 
             if (!IsServer)
             {
@@ -170,6 +188,88 @@ namespace Civilization.Net
             _isTeleportCasting = false;
             _teleportCastRemaining.Value = 0f;
             _capturedSpecies.Clear();
+            _isMounted.Value = false;
+        }
+
+        public override void OnNetworkDespawn()
+        {
+            _isMounted.OnValueChanged -= HandleMountedChanged;
+            if (_mountedVisual != null)
+            {
+                Destroy(_mountedVisual);
+                _mountedVisual = null;
+            }
+        }
+
+        private void HandleMountedChanged(bool previousValue, bool currentValue)
+        {
+            RefreshMountedVisual(currentValue);
+            if (IsOwner && _mover != null)
+            {
+                _mover.SetNetworkMounted(currentValue);
+            }
+        }
+
+        private void RefreshMountedVisual(bool mounted)
+        {
+            if (mounted)
+            {
+                if (_mountedVisual == null)
+                {
+                    _mountedVisual = BuildMountedHorseVisual();
+                }
+
+                if (_mountedVisual != null)
+                {
+                    _mountedVisual.SetActive(true);
+                }
+
+                return;
+            }
+
+            if (_mountedVisual != null)
+            {
+                Destroy(_mountedVisual);
+                _mountedVisual = null;
+            }
+        }
+
+        private GameObject BuildMountedHorseVisual()
+        {
+            return CreateVisualCube(
+                transform,
+                "Mounted Horse",
+                new Vector3(0f, -0.65f, 0f),
+                new Vector3(0.9f, 0.7f, 1.6f),
+                new Color(0.48f, 0.27f, 0.12f));
+        }
+
+        private static GameObject CreateVisualCube(
+            Transform parent,
+            string objectName,
+            Vector3 localPosition,
+            Vector3 localScale,
+            Color color)
+        {
+            GameObject visual = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            visual.name = objectName;
+            visual.transform.SetParent(parent, false);
+            visual.transform.localPosition = localPosition;
+            visual.transform.localScale = localScale;
+            Renderer renderer = visual.GetComponent<Renderer>();
+            if (renderer != null)
+            {
+                renderer.material.color = color;
+            }
+
+            Collider visualCollider = visual.GetComponent<Collider>();
+            if (visualCollider != null)
+            {
+                visualCollider.enabled = false;
+                Destroy(visualCollider);
+            }
+
+            return visual;
         }
 
         private void Update()
@@ -220,6 +320,11 @@ namespace Civilization.Net
                 RequestCaptureWildMonsterRpc();
             }
 
+            if (keyboard.vKey.wasPressedThisFrame)
+            {
+                RequestToggleMountRpc();
+            }
+
             if (keyboard.hKey.wasPressedThisFrame)
             {
                 _showHelpPanel = !_showHelpPanel;
@@ -227,9 +332,61 @@ namespace Civilization.Net
         }
 
         [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
-        private void RequestCaptureWildMonsterRpc()
+        private void RequestToggleMountRpc()
         {
             if (!IsServer || !IsSpawned || !IsAlive)
+            {
+                return;
+            }
+
+            if (_isMounted.Value)
+            {
+                ServerSetMounted(false);
+                return;
+            }
+
+            if (!CanMountHorseOnServer())
+            {
+                return;
+            }
+
+            ServerSetMounted(true);
+        }
+
+        private bool CanMountHorseOnServer()
+        {
+            if (!IsAlive || _builder == null || !_builder.HasStable || _builder.OwnedHorseCount <= 0)
+            {
+                return false;
+            }
+
+            if (_mover != null && _mover.IsDragonActive)
+            {
+                return false;
+            }
+
+            return _builder.ServerIsNearOwnedStable(transform.position);
+        }
+
+        private void ServerSetMounted(bool mounted)
+        {
+            if (!IsServer || !IsSpawned)
+            {
+                return;
+            }
+
+            if (_isMounted.Value == mounted)
+            {
+                return;
+            }
+
+            _isMounted.Value = mounted;
+        }
+
+        [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
+        private void RequestCaptureWildMonsterRpc()
+        {
+            if (!IsServer || !IsSpawned || !IsAlive || _isMounted.Value)
             {
                 return;
             }
@@ -448,6 +605,7 @@ namespace Civilization.Net
 
             _isTeleportCasting = false;
             _teleportCastRemaining.Value = 0f;
+            ServerSetMounted(false);
             Vector3 teleportPosition = ResolveRespawnPosition();
             transform.position = teleportPosition;
             if (IsOwner)
@@ -502,7 +660,7 @@ namespace Civilization.Net
         [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
         private void RequestAttackRpc()
         {
-            if (!IsServer || !IsSpawned || !IsAlive)
+            if (!IsServer || !IsSpawned || !IsAlive || _isMounted.Value)
             {
                 return;
             }
@@ -651,6 +809,7 @@ namespace Civilization.Net
         private void RespawnAtHouse()
         {
             CancelTeleportCast();
+            ServerSetMounted(false);
             Vector3 respawnPosition = ResolveRespawnPosition();
             _health.Value = NetCombatRules.MaxHealth;
             _energy.Value = MaxEnergy;
@@ -979,7 +1138,7 @@ namespace Civilization.Net
                 ? string.Join(", ", gatherResources)
                 : "None";
             float panelHeight = 24f + 22f + HelpKeyLines.Length * panelRowHeight + 10f + 22f +
-                                8 * panelRowHeight + (showLastAction ? 40f : 0f) + 8f;
+                                9 * panelRowHeight + (showLastAction ? 40f : 0f) + 8f;
             float panelX = x - panelWidth - 10f;
             float panelY = 20f;
             GUI.Box(new Rect(panelX, panelY, panelWidth, panelHeight), "Help & Status");
@@ -1016,6 +1175,10 @@ namespace Civilization.Net
             GUI.Label(
                 new Rect(panelX + 10f, panelLineY, panelWidth - 20f, panelRowHeight),
                 $"Horses: {ownedHorses}");
+            panelLineY += panelRowHeight;
+            GUI.Label(
+                new Rect(panelX + 10f, panelLineY, panelWidth - 20f, panelRowHeight),
+                $"Mounted: {(_isMounted.Value ? "Yes" : "No")}");
             panelLineY += panelRowHeight;
             GUI.Label(
                 new Rect(panelX + 10f, panelLineY, panelWidth - 20f, panelRowHeight),

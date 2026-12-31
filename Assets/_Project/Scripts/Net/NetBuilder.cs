@@ -19,6 +19,7 @@ namespace Civilization.Net
         private const float MinDirectionSqr = 0.001f;
         private const float OverlapTolerance = 0.001f;
         private const float NpcHousePromptRange = 3.5f;
+        private const float StableInteractionRange = 3.5f;
         private const float HouseMatchToleranceSqr = 0.0001f;
         private const int StableWoodCostFallback = 20;
         private const float StableVerticalOffset = 1.25f;
@@ -53,7 +54,9 @@ namespace Civilization.Net
         private Transform _stableVisualTransform;
         private ulong _renderedStableId;
         private int _renderedHorseCount = -1;
+        private bool _renderedMounted;
         private GameObject _stableHorsesRoot;
+        private NetPlayerCombat _combat;
 
         public bool HasStable => _hasStable.Value;
         public int OwnedHorseCount => _ownedHorseCount.Value;
@@ -111,6 +114,7 @@ namespace Civilization.Net
 
         public override void OnNetworkSpawn()
         {
+            _combat = GetComponent<NetPlayerCombat>();
             if (!IsServer)
             {
                 return;
@@ -156,6 +160,30 @@ namespace Civilization.Net
             }
 
             _ownedHorseCount.Value++;
+        }
+
+        /// <summary>
+        /// Server-only: whether the position is within stable interaction range of this player's Stable.
+        /// </summary>
+        public bool ServerIsNearOwnedStable(Vector3 worldPosition)
+        {
+            if (!IsServer || !IsSpawned || !_hasStable.Value || !IsFinite(worldPosition))
+            {
+                return false;
+            }
+
+            Transform stableTransform = FindStableTransform(_stableNetworkObjectId.Value);
+            if (stableTransform == null)
+            {
+                return false;
+            }
+
+            Vector3 local = Quaternion.Inverse(stableTransform.rotation) * (worldPosition - stableTransform.position);
+            float halfWidth = Mathf.Max(0f, StableVisualSize.x) * 0.5f;
+            float halfDepth = Mathf.Max(0f, StableVisualSize.z) * 0.5f;
+            float deltaX = Mathf.Max(0f, Mathf.Abs(local.x) - halfWidth);
+            float deltaZ = Mathf.Max(0f, Mathf.Abs(local.z) - halfDepth);
+            return deltaX * deltaX + deltaZ * deltaZ <= StableInteractionRange * StableInteractionRange;
         }
 
         [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
@@ -572,9 +600,11 @@ namespace Civilization.Net
                 _stableVisualTransform = null;
                 _renderedStableId = 0UL;
                 _renderedHorseCount = -1;
+                _renderedMounted = false;
                 return;
             }
 
+            bool mounted = _combat != null && _combat.IsMounted;
             if (_stableVisualTransform == null || _renderedStableId != stableId)
             {
                 _stableVisualTransform = FindStableTransform(stableId);
@@ -582,13 +612,15 @@ namespace Civilization.Net
                 _renderedHorseCount = -1;
             }
 
-            if (_stableVisualTransform == null || _renderedHorseCount == horseCount)
+            if (_stableVisualTransform == null ||
+                (_renderedHorseCount == horseCount && _renderedMounted == mounted))
             {
                 return;
             }
 
-            RefreshStableHorseVisuals(_stableVisualTransform, horseCount);
+            RefreshStableHorseVisuals(_stableVisualTransform, horseCount, mounted);
             _renderedHorseCount = horseCount;
+            _renderedMounted = mounted;
         }
 
         private static Transform FindStableTransform(ulong stableId)
@@ -608,7 +640,7 @@ namespace Civilization.Net
             return null;
         }
 
-        private void RefreshStableHorseVisuals(Transform stableTransform, int horseCount)
+        private void RefreshStableHorseVisuals(Transform stableTransform, int horseCount, bool mounted)
         {
             if (_stableHorsesRoot != null)
             {
@@ -643,6 +675,10 @@ namespace Civilization.Net
                     new Vector3(1.5f, 1.2f, 2f),
                     new Color(0.48f, 0.27f, 0.12f));
                 horseVisual.transform.localRotation = Quaternion.Euler(0f, 90f, 0f);
+                if (mounted && i == 0)
+                {
+                    horseVisual.SetActive(false);
+                }
             }
         }
 

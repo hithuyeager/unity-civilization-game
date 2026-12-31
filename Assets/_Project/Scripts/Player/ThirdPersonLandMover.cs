@@ -23,6 +23,8 @@ namespace Civilization.Player
     {
         private const float HomeTeleportCastDuration = 5f;
         private const float HomeInteractionRange = 3.5f;
+        private const float NetworkMountedMoveSpeed = 14f;
+        private const float NetworkMountedJumpHeight = 3.5f;
 
         [SerializeField] private float moveSpeed = 7f;
         [SerializeField] private float mountedMoveSpeed = 12f;
@@ -54,6 +56,7 @@ namespace Civilization.Player
         private float _dodgeSpeed;
         private float _dodgeRemaining;
         private bool _isMounted;
+        private bool _networkMountedControl;
         private string _mountedHorseId = "";
         private IMoverEnergyProvider _energyProvider;
         private float _pendingSprintEnergyDrain;
@@ -66,6 +69,36 @@ namespace Civilization.Player
             _energyProvider = provider;
             _pendingSprintEnergyDrain = 0f;
             _sprintDrainFlushTimer = 0f;
+        }
+
+        /// <summary>
+        /// Lets the multiplayer layer drive mounted state from the server instead of the local V key.
+        /// </summary>
+        public void SetNetworkMountedControl(bool enabled)
+        {
+            _networkMountedControl = enabled;
+        }
+
+        /// <summary>
+        /// Applies the server-replicated mounted state to movement, jump and sprint rules.
+        /// </summary>
+        public void SetNetworkMounted(bool mounted)
+        {
+            if (_isMounted == mounted)
+            {
+                return;
+            }
+
+            _isMounted = mounted;
+            if (mounted)
+            {
+                _dodgeRemaining = 0f;
+                _mountedHorseId = "network";
+            }
+            else
+            {
+                _mountedHorseId = "";
+            }
         }
 
         /// <summary>
@@ -180,7 +213,7 @@ namespace Civilization.Player
                 RestoreAtHome();
             }
 
-            if (!dragonActive && kb.vKey.wasPressedThisFrame)
+            if (!_networkMountedControl && !dragonActive && kb.vKey.wasPressedThisFrame)
             {
                 if (_isMounted)
                 {
@@ -249,7 +282,9 @@ namespace Civilization.Player
 
                 if (!isDodging && kb.spaceKey.wasPressedThisFrame)
                 {
-                    float activeJumpHeight = _isMounted ? mountedJumpHeight : jumpHeight;
+                    float activeJumpHeight = _isMounted
+                        ? (_networkMountedControl ? NetworkMountedJumpHeight : mountedJumpHeight)
+                        : jumpHeight;
                     _verticalVelocity = Mathf.Sqrt(activeJumpHeight * -2f * gravity);
                     if (!_isMounted)
                     {
@@ -272,7 +307,7 @@ namespace Civilization.Player
             }
             else if (_isMounted)
             {
-                speed = mountedMoveSpeed;
+                speed = _networkMountedControl ? NetworkMountedMoveSpeed : mountedMoveSpeed;
             }
             else
             {
