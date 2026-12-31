@@ -1,5 +1,4 @@
 using System;
-using Civilization.Core;
 using Civilization.World;
 using Unity.Netcode;
 using UnityEngine;
@@ -8,20 +7,12 @@ namespace Civilization.Net
 {
     public sealed class NetWorldResources : NetworkBehaviour
     {
-        private static readonly string[] Ids =
-        {
-            ItemIds.Water, ItemIds.Wood, ItemIds.Coal,
-            ItemIds.Gold, ItemIds.Berries, ItemIds.HealingHerb
-        };
-
         private NetworkList<bool> _depleted;
-        private NetworkList<int> _totals;
         private ResourceNode[] _nodes = Array.Empty<ResourceNode>();
 
         private void Awake()
         {
             _depleted = new NetworkList<bool>();
-            _totals = new NetworkList<int>();
         }
 
         private void Update()
@@ -44,7 +35,6 @@ namespace Civilization.Net
 
         private void ServerSync()
         {
-            while (_totals.Count < Ids.Length) _totals.Add(0);
             while (_depleted.Count < _nodes.Length) _depleted.Add(false);
 
             for (int i = 0; i < _nodes.Length; i++)
@@ -83,29 +73,6 @@ namespace Civilization.Net
             }
 
             return nearest;
-        }
-
-        public void ServerAddTotal(string itemId, int amount)
-        {
-            int index = Array.IndexOf(Ids, itemId);
-            if (IsServer && index >= 0 && index < _totals.Count)
-                _totals[index] += amount;
-        }
-
-        public int ClanAmount(string itemId)
-        {
-            int index = Array.IndexOf(Ids, itemId);
-            return index >= 0 && index < _totals.Count ? _totals[index] : -1;
-        }
-
-        private void OnGUI()
-        {
-            if (!IsSpawned) return;
-
-            for (int i = 0; i < Ids.Length && i < _totals.Count; i++)
-            {
-                GUI.Label(new Rect(360, 20 + i * 20, 200, 20), $"Clan {Ids[i]}: {_totals[i]}");
-            }
         }
     }
 }

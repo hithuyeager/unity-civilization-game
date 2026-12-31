@@ -19,16 +19,19 @@ namespace Civilization.Net
         };
 
         private NetworkList<int> _bag;
+        private NetworkList<int> _clanStore;
 
         private void Awake()
         {
             _bag = new NetworkList<int>();
+            _clanStore = new NetworkList<int>();
         }
 
         public override void OnNetworkSpawn()
         {
             if (!IsServer) return;
             while (_bag.Count < Ids.Length) _bag.Add(0);
+            while (_clanStore.Count < Ids.Length) _clanStore.Add(0);
         }
 
         private void Update()
@@ -43,33 +46,28 @@ namespace Civilization.Net
         }
 
         [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
-private void DepositRpc()
-{
-    NetWorldResources world = FindAnyObjectByType<NetWorldResources>();
-    if (world == null) return;
-
-    for (int i = 0; i < Ids.Length && i < _bag.Count; i++)
-    {
-        if (_bag[i] <= 0 || world.ClanAmount(Ids[i]) < 0) continue;
-        world.ServerAddTotal(Ids[i], _bag[i]);
-        _bag[i] = 0;
-    }
-}
+        private void DepositRpc()
+        {
+            for (int i = 0; i < Ids.Length && i < _bag.Count && i < _clanStore.Count; i++)
+            {
+                int amount = _bag[i];
+                if (amount <= 0) continue;
+                _clanStore[i] += amount;
+                _bag[i] = 0;
+            }
+        }
 
         [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
         private void WithdrawRpc()
         {
-            NetWorldResources world = FindAnyObjectByType<NetWorldResources>();
-            if (world == null) return;
-
-            for (int i = 0; i < Ids.Length && i < _bag.Count; i++)
+            for (int i = 0; i < Ids.Length && i < _bag.Count && i < _clanStore.Count; i++)
             {
-                int take = Mathf.Min(GatherAmount, world.ClanAmount(Ids[i]));
+                int take = Mathf.Min(GatherAmount, _clanStore[i]);
                 if (take <= 0) continue;
-                world.ServerAddTotal(Ids[i], -take);
+                _clanStore[i] -= take;
                 _bag[i] += take;
             }
-}
+        }
 
         [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
         private void RequestGatherRpc()
@@ -90,8 +88,13 @@ private void DepositRpc()
         {
             if (!IsSpawned || !IsOwner) return;
 
-            for (int i = 0; i < Ids.Length && i < _bag.Count; i++)
-                GUI.Label(new Rect(200, 20 + i * 20, 200, 20), $"My {Ids[i]}: {_bag[i]}");
+            for (int i = 0; i < Ids.Length; i++)
+            {
+                int my = i < _bag.Count ? _bag[i] : 0;
+                int clan = i < _clanStore.Count ? _clanStore[i] : 0;
+                GUI.Label(new Rect(200, 20 + i * 20, 200, 20), $"My {Ids[i]}: {my}");
+                GUI.Label(new Rect(360, 20 + i * 20, 200, 20), $"My clan {Ids[i]}: {clan}");
+            }
         }
     }
 }
