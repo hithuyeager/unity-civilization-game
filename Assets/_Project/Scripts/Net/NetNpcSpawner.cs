@@ -11,9 +11,10 @@ namespace Civilization.Net
     [DisallowMultipleComponent]
     public sealed class NetNpcSpawner : MonoBehaviour
     {
+        private const float SpawnVerticalOffset = -0.45f;
+
         [SerializeField] private GameObject netNpcPrefab;
         [SerializeField, Min(0f)] private float horizontalOffset = 2.25f;
-        [SerializeField] private float centerOffset = 1f;
         [SerializeField] private Color femaleColor = new Color(0.2f, 0.75f, 0.9f);
         [SerializeField] private Color maleColor = new Color(0.95f, 0.55f, 0.2f);
         [SerializeField, Min(0.01f)] private float visualScale = 1f;
@@ -71,7 +72,7 @@ namespace Civilization.Net
                 return null;
             }
 
-            Vector3 femalePosition = housePosition + new Vector3(-horizontalOffset, centerOffset, 0f);
+            Vector3 femalePosition = housePosition + new Vector3(-horizontalOffset, SpawnVerticalOffset, 0f);
             SpawnNpc(
                 femalePosition,
                 housePosition,
@@ -83,7 +84,7 @@ namespace Civilization.Net
             string resolvedMaleId = string.IsNullOrWhiteSpace(maleStableId)
                 ? Guid.NewGuid().ToString("N")
                 : maleStableId.Trim();
-            Vector3 malePosition = housePosition + new Vector3(horizontalOffset, centerOffset, 0f);
+            Vector3 malePosition = housePosition + new Vector3(horizontalOffset, SpawnVerticalOffset, 0f);
             SpawnNpc(
                 malePosition,
                 housePosition,

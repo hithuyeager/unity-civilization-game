@@ -10,25 +10,36 @@ using UnityEngine.InputSystem;
 namespace Civilization.Net
 {
     /// <summary>
-    /// Lets each player place one Home with B. The server validates, charges Wood, and spawns it.
+    /// Lets each player place one Home with B and NPC houses with N. The server
+    /// validates, charges Wood, and spawns them.
     /// </summary>
     [RequireComponent(typeof(NetResourceGatherer))]
     public sealed class NetBuilder : NetworkBehaviour
     {
         private const float MinDirectionSqr = 0.001f;
         private const float OverlapTolerance = 0.001f;
+        private const float NpcHousePromptRange = 3.5f;
+        private const float HouseMatchToleranceSqr = 0.0001f;
 
         [SerializeField] private BuildingDefinition homeDefinition;
         [SerializeField] private GameObject netHomePrefab;
+        [SerializeField] private BuildingDefinition npcHouseDefinition;
+        [SerializeField] private GameObject netNpcHousePrefab;
         [SerializeField, Min(0.5f)] private float placementDistance = 3f;
 
-        private static readonly List<HomeFootprint> PlacedHomes = new List<HomeFootprint>();
-        private static readonly HashSet<ulong> PlacedHomeOwners = new HashSet<ulong>();
-        private static readonly Dictionary<ulong, HomePlacement> PlacedHomePlacements =
-            new Dictionary<ulong, HomePlacement>();
-        private static NetworkManager _registryManager;
+        private static ServerRegistry s_serverRegistry;
 
         private bool _hasHome;
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        private static void ResetServerRegistry()
+        {
+            if (s_serverRegistry != null)
+            {
+                s_serverRegistry.Detach();
+                s_serverRegistry = null;
+            }
+        }
 
         private void Update()
         {
@@ -38,9 +49,24 @@ namespace Civilization.Net
             }
 
             Keyboard keyboard = Keyboard.current;
-            if (keyboard != null && keyboard.bKey.wasPressedThisFrame)
+            if (keyboard == null)
+            {
+                return;
+            }
+
+            if (keyboard.bKey.wasPressedThisFrame)
             {
                 PlaceHomeRpc();
+            }
+
+            if (keyboard.nKey.wasPressedThisFrame)
+            {
+                PlaceNpcHouseRpc();
+            }
+
+            if (keyboard.kKey.wasPressedThisFrame)
+            {
+                CycleNpcHouseGatherRpc();
             }
         }
 
@@ -51,8 +77,8 @@ namespace Civilization.Net
                 return;
             }
 
-            EnsureServerRegistry();
-            _hasHome = PlacedHomeOwners.Contains(OwnerClientId);
+            ServerRegistry registry = EnsureServerRegistry();
+            _hasHome = registry.PlacedHomeOwners.Contains(OwnerClientId);
         }
 
         [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
@@ -63,9 +89,9 @@ namespace Civilization.Net
                 return;
             }
 
-            EnsureServerRegistry();
+            ServerRegistry registry = EnsureServerRegistry();
 
-            if (_hasHome || PlacedHomeOwners.Contains(OwnerClientId))
+            if (_hasHome || registry.PlacedHomeOwners.Contains(OwnerClientId))
             {
                 RejectPlacement("you already placed a house.");
                 return;
@@ -109,24 +135,6 @@ namespace Civilization.Net
                 return;
             }
 
-            NetNpcSpawner npcSpawner = manager.GetComponent<NetNpcSpawner>();
-            if (npcSpawner == null)
-            {
-                npcSpawner = FindAnyObjectByType<NetNpcSpawner>();
-            }
-
-            if (npcSpawner == null)
-            {
-                RejectPlacement("the NPC spawner is not available on the server.", true);
-                return;
-            }
-
-            if (!npcSpawner.TryValidateConfiguration(out string npcConfigurationError))
-            {
-                RejectPlacement(npcConfigurationError, true);
-                return;
-            }
-
             Vector3 forward = GetFlatForward();
             Vector3 groundPosition = transform.position + forward * placementDistance;
             groundPosition.y = transform.position.y;
@@ -150,9 +158,9 @@ namespace Civilization.Net
             }
 
             HomeFootprint footprint = CreateFootprint(position, rotation, homeDefinition.VisualSize);
-            if (OverlapsAnyPlacedHome(footprint))
+            if (registry.OverlapsAnyPlacedBuilding(footprint))
             {
-                RejectPlacement("the house would overlap another house.");
+                RejectPlacement("the house would overlap another building.");
                 return;
             }
 
@@ -182,12 +190,180 @@ namespace Civilization.Net
                     this);
             }
 
-            npcSpawner.SpawnNpcsForHouse(position, OwnerClientId);
-
             _hasHome = true;
-            PlacedHomeOwners.Add(OwnerClientId);
-            PlacedHomes.Add(footprint);
-            PlacedHomePlacements[OwnerClientId] = new HomePlacement(position, rotation, homeDefinition.VisualSize);
+            registry.PlacedHomeOwners.Add(OwnerClientId);
+            registry.PlacedBuildings.Add(footprint);
+            registry.PlacedHomePlacements[OwnerClientId] =
+                new HomePlacement(position, rotation, homeDefinition.VisualSize);
+        }
+
+        [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
+        private void PlaceNpcHouseRpc()
+        {
+            if (!IsServer || !IsSpawned)
+            {
+                return;
+            }
+
+            ServerRegistry registry = EnsureServerRegistry();
+
+            if (!registry.PlacedHomeOwners.Contains(OwnerClientId))
+            {
+                RejectPlacement("A main Home is required before placing an NPC house.");
+                return;
+            }
+
+            List<Vector3> ownedNpcHouses = registry.GetOrCreateNpcHouses(OwnerClientId);
+            int clanLevel = NetLandPlayer.GetServerClanLevel(OwnerClientId);
+            if (ownedNpcHouses.Count >= clanLevel)
+            {
+                RejectPlacement($"NPC house limit reached for clan level {clanLevel}.");
+                return;
+            }
+
+            if (npcHouseDefinition == null || netNpcHousePrefab == null)
+            {
+                RejectPlacement("the server's NPC House definition or NetNpcHouse prefab is missing.", true);
+                return;
+            }
+
+            NetResourceGatherer gatherer = GetComponent<NetResourceGatherer>();
+            if (gatherer == null)
+            {
+                RejectPlacement("your player has no resource gatherer on the server.", true);
+                return;
+            }
+
+            NetLandManager landManager = FindAnyObjectByType<NetLandManager>();
+            if (landManager == null)
+            {
+                RejectPlacement("the land manager is not available on the server.", true);
+                return;
+            }
+
+            NetworkManager manager = NetworkManager.Singleton;
+            if (manager == null || !manager.IsListening || !manager.IsServer || manager.ShutdownInProgress)
+            {
+                return;
+            }
+
+            if (netNpcHousePrefab.GetComponent<NetworkObject>() == null)
+            {
+                RejectPlacement("the NetNpcHouse prefab has no NetworkObject component.", true);
+                return;
+            }
+
+            if (!manager.NetworkConfig.Prefabs.Contains(netNpcHousePrefab))
+            {
+                RejectPlacement("the NetNpcHouse prefab is not registered as a NetworkPrefab.", true);
+                return;
+            }
+
+            NetNpcSpawner npcSpawner = manager.GetComponent<NetNpcSpawner>();
+            if (npcSpawner == null)
+            {
+                npcSpawner = FindAnyObjectByType<NetNpcSpawner>();
+            }
+
+            if (npcSpawner == null)
+            {
+                RejectPlacement("the NPC spawner is not available on the server.", true);
+                return;
+            }
+
+            if (!npcSpawner.TryValidateConfiguration(out string npcConfigurationError))
+            {
+                RejectPlacement(npcConfigurationError, true);
+                return;
+            }
+
+            Vector3 forward = GetFlatForward();
+            Vector3 groundPosition = transform.position + forward * placementDistance;
+            groundPosition.y = transform.position.y;
+            Vector3 position = groundPosition + Vector3.up * npcHouseDefinition.VerticalOffset;
+            Quaternion rotation = Quaternion.LookRotation(forward, Vector3.up);
+            if (!IsFinite(position))
+            {
+                return;
+            }
+
+            if (!landManager.TryGetHexAt(position, out HexCoord houseHex))
+            {
+                RejectPlacement("the NPC house position is outside the playable hex grid.");
+                return;
+            }
+
+            if (!landManager.TryGetOwner(houseHex, out ulong hexOwnerId) || hexOwnerId != OwnerClientId)
+            {
+                RejectPlacement("NPC houses must be placed on owned land.");
+                return;
+            }
+
+            HomeFootprint footprint = CreateFootprint(position, rotation, npcHouseDefinition.VisualSize);
+            if (registry.OverlapsAnyPlacedBuilding(footprint))
+            {
+                RejectPlacement("the NPC house would overlap another building.");
+                return;
+            }
+
+            int woodCost = npcHouseDefinition.WoodCost;
+            if (!gatherer.TrySpend(ItemIds.Wood, woodCost))
+            {
+                RejectPlacement(
+                    $"your bag does not have enough Wood; {woodCost} Wood is required.");
+                return;
+            }
+
+            NetworkObject houseObject = NetworkObject.InstantiateAndSpawn(
+                netNpcHousePrefab,
+                manager,
+                position: position,
+                rotation: rotation);
+            if (houseObject == null)
+            {
+                RejectPlacement("the server failed to spawn the NetNpcHouse prefab after deducting Wood.", true);
+                return;
+            }
+
+            ownedNpcHouses.Add(position);
+            registry.PlacedBuildings.Add(footprint);
+            npcSpawner.SpawnNpcsForHouse(position, OwnerClientId);
+        }
+
+        [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
+        private void CycleNpcHouseGatherRpc()
+        {
+            if (!IsServer || !IsSpawned)
+            {
+                return;
+            }
+
+            ServerRegistry registry = EnsureServerRegistry();
+
+            if (!registry.TryFindNearestOwnedNpcHouse(OwnerClientId, transform.position, out Vector3 housePosition))
+            {
+                return;
+            }
+
+            NetNpc[] npcs = FindObjectsByType<NetNpc>(
+                FindObjectsInactive.Exclude,
+                FindObjectsSortMode.None);
+            for (int i = 0; i < npcs.Length; i++)
+            {
+                NetNpc npc = npcs[i];
+                if (npc == null || npc.OwnerId.Value != OwnerClientId)
+                {
+                    continue;
+                }
+
+                Vector3 delta = npc.HomePosition.Value - housePosition;
+                if (delta.x * delta.x + delta.z * delta.z > HouseMatchToleranceSqr)
+                {
+                    continue;
+                }
+
+                npc.ServerCycleGatherResource();
+            }
         }
 
         /// <summary>
@@ -199,7 +375,8 @@ namespace Civilization.Net
             out Quaternion rotation,
             out Vector3 visualSize)
         {
-            if (PlacedHomePlacements.TryGetValue(ownerId, out HomePlacement placement))
+            if (s_serverRegistry != null &&
+                s_serverRegistry.PlacedHomePlacements.TryGetValue(ownerId, out HomePlacement placement))
             {
                 position = placement.Position;
                 rotation = placement.Rotation;
@@ -249,35 +426,21 @@ namespace Civilization.Net
             return forward.normalized;
         }
 
-        private static void EnsureServerRegistry()
+        private static ServerRegistry EnsureServerRegistry()
         {
             NetworkManager manager = NetworkManager.Singleton;
-            if (manager == null || _registryManager == manager)
+            if (s_serverRegistry != null && s_serverRegistry.Manager != manager)
             {
-                return;
+                s_serverRegistry.Detach();
+                s_serverRegistry = null;
             }
 
-            _registryManager = manager;
-            _registryManager.OnServerStarted += HandleServerStarted;
-            _registryManager.OnServerStopped += HandleServerStopped;
-            ClearRegistry();
-        }
+            if (s_serverRegistry == null)
+            {
+                s_serverRegistry = new ServerRegistry(manager);
+            }
 
-        private static void HandleServerStarted()
-        {
-            ClearRegistry();
-        }
-
-        private static void HandleServerStopped(bool wasHost)
-        {
-            ClearRegistry();
-        }
-
-        private static void ClearRegistry()
-        {
-            PlacedHomes.Clear();
-            PlacedHomeOwners.Clear();
-            PlacedHomePlacements.Clear();
+            return s_serverRegistry;
         }
 
         private static HomeFootprint CreateFootprint(Vector3 position, Quaternion rotation, Vector3 visualSize)
@@ -300,19 +463,6 @@ namespace Civilization.Net
                 forward,
                 Mathf.Max(0f, visualSize.x) * 0.5f,
                 Mathf.Max(0f, visualSize.z) * 0.5f);
-        }
-
-        private static bool OverlapsAnyPlacedHome(HomeFootprint candidate)
-        {
-            for (int i = 0; i < PlacedHomes.Count; i++)
-            {
-                if (Overlaps(candidate, PlacedHomes[i]))
-                {
-                    return true;
-                }
-            }
-
-            return false;
         }
 
         private static bool Overlaps(HomeFootprint a, HomeFootprint b)
@@ -343,6 +493,112 @@ namespace Civilization.Net
             return float.IsFinite(value.x) &&
                    float.IsFinite(value.y) &&
                    float.IsFinite(value.z);
+        }
+
+        private sealed class ServerRegistry
+        {
+            public readonly List<HomeFootprint> PlacedBuildings = new List<HomeFootprint>();
+            public readonly HashSet<ulong> PlacedHomeOwners = new HashSet<ulong>();
+            public readonly Dictionary<ulong, HomePlacement> PlacedHomePlacements =
+                new Dictionary<ulong, HomePlacement>();
+            public readonly Dictionary<ulong, List<Vector3>> PlacedNpcHouses =
+                new Dictionary<ulong, List<Vector3>>();
+
+            public ServerRegistry(NetworkManager manager)
+            {
+                Manager = manager;
+                if (Manager != null)
+                {
+                    Manager.OnServerStarted += HandleServerStarted;
+                    Manager.OnServerStopped += HandleServerStopped;
+                }
+            }
+
+            public NetworkManager Manager { get; private set; }
+
+            public void Detach()
+            {
+                if (Manager != null)
+                {
+                    Manager.OnServerStarted -= HandleServerStarted;
+                    Manager.OnServerStopped -= HandleServerStopped;
+                }
+
+                Manager = null;
+            }
+
+            public List<Vector3> GetOrCreateNpcHouses(ulong ownerId)
+            {
+                if (!PlacedNpcHouses.TryGetValue(ownerId, out List<Vector3> houses))
+                {
+                    houses = new List<Vector3>();
+                    PlacedNpcHouses[ownerId] = houses;
+                }
+
+                return houses;
+            }
+
+            public bool TryFindNearestOwnedNpcHouse(
+                ulong ownerId,
+                Vector3 playerPosition,
+                out Vector3 housePosition)
+            {
+                housePosition = default;
+                if (!PlacedNpcHouses.TryGetValue(ownerId, out List<Vector3> houses))
+                {
+                    return false;
+                }
+
+                float maxDistanceSqr = NpcHousePromptRange * NpcHousePromptRange;
+                float bestDistanceSqr = float.PositiveInfinity;
+                bool found = false;
+                for (int i = 0; i < houses.Count; i++)
+                {
+                    Vector3 candidate = houses[i];
+                    float deltaX = candidate.x - playerPosition.x;
+                    float deltaZ = candidate.z - playerPosition.z;
+                    float distanceSqr = deltaX * deltaX + deltaZ * deltaZ;
+                    if (distanceSqr <= maxDistanceSqr && distanceSqr < bestDistanceSqr)
+                    {
+                        bestDistanceSqr = distanceSqr;
+                        housePosition = candidate;
+                        found = true;
+                    }
+                }
+
+                return found;
+            }
+
+            public bool OverlapsAnyPlacedBuilding(HomeFootprint candidate)
+            {
+                for (int i = 0; i < PlacedBuildings.Count; i++)
+                {
+                    if (Overlaps(candidate, PlacedBuildings[i]))
+                    {
+                        return true;
+                    }
+                }
+
+                return false;
+            }
+
+            private void HandleServerStarted()
+            {
+                Clear();
+            }
+
+            private void HandleServerStopped(bool wasHost)
+            {
+                Clear();
+            }
+
+            private void Clear()
+            {
+                PlacedBuildings.Clear();
+                PlacedHomeOwners.Clear();
+                PlacedHomePlacements.Clear();
+                PlacedNpcHouses.Clear();
+            }
         }
 
         private readonly struct HomePlacement
