@@ -147,6 +147,7 @@ namespace Civilization.Net
         private int _guardClanLevel = 1;
         private NetWildMonster _guardTargetMonster;
         private NetPlayerCombat _guardTargetPlayer;
+        private NetVampireRaider _guardTargetVampire;
         private UnitHealthBar _guardHealthBar;
         private Collider[] _guardColliders;
         private bool[] _guardColliderEnabled;
@@ -234,6 +235,7 @@ namespace Civilization.Net
             _guardDefense = null;
             _guardTargetMonster = null;
             _guardTargetPlayer = null;
+            _guardTargetVampire = null;
             _land = null;
             _grid = null;
             _path.Clear();
@@ -1378,7 +1380,7 @@ namespace Civilization.Net
 
             Vector3 currentPosition = transform.position;
             currentPosition.y = _guardPostPosition.y;
-            if (_guardTargetMonster != null || _guardTargetPlayer != null)
+            if (_guardTargetMonster != null || _guardTargetPlayer != null || _guardTargetVampire != null)
             {
                 if (!IsGuardTargetValid())
                 {
@@ -1488,6 +1490,12 @@ namespace Civilization.Net
             if (_guardTargetPlayer != null)
             {
                 _guardTargetPlayer.ApplyDamage(attackDamage);
+                return;
+            }
+
+            if (_guardTargetVampire != null)
+            {
+                _guardTargetVampire.TakeDamage(attackDamage, OwnerId.Value);
             }
         }
 
@@ -1575,6 +1583,7 @@ namespace Civilization.Net
             float maxDistanceSq = GuardDetectionRange * GuardDetectionRange;
             NetWildMonster bestMonster = null;
             NetPlayerCombat bestPlayer = null;
+            NetVampireRaider bestVampire = null;
             float bestDistanceSq = float.PositiveInfinity;
             NetWildMonster[] monsters = FindObjectsByType<NetWildMonster>(
                 FindObjectsInactive.Exclude,
@@ -1603,6 +1612,7 @@ namespace Civilization.Net
 
                 bestMonster = monster;
                 bestPlayer = null;
+                bestVampire = null;
                 bestDistanceSq = distanceSq;
             }
 
@@ -1633,12 +1643,52 @@ namespace Civilization.Net
 
                 bestPlayer = player;
                 bestMonster = null;
+                bestVampire = null;
+                bestDistanceSq = distanceSq;
+            }
+
+            NetVampireRaider[] vampires = FindObjectsByType<NetVampireRaider>(
+                FindObjectsInactive.Exclude,
+                FindObjectsSortMode.None);
+            for (int i = 0; i < vampires.Length; i++)
+            {
+                NetVampireRaider vampire = vampires[i];
+                if (!IsGuardVampireTarget(vampire))
+                {
+                    continue;
+                }
+
+                Vector3 vampirePosition = vampire.transform.position;
+                float deltaX = vampirePosition.x - rangeCenter.x;
+                float deltaZ = vampirePosition.z - rangeCenter.z;
+                float distanceSq = deltaX * deltaX + deltaZ * deltaZ;
+                if (distanceSq > maxDistanceSq || distanceSq >= bestDistanceSq)
+                {
+                    continue;
+                }
+
+                if (IsGuardPathBlocked(rangeCenter, vampirePosition))
+                {
+                    continue;
+                }
+
+                bestVampire = vampire;
+                bestMonster = null;
+                bestPlayer = null;
                 bestDistanceSq = distanceSq;
             }
 
             _guardTargetMonster = bestMonster;
             _guardTargetPlayer = bestPlayer;
-            return bestMonster != null || bestPlayer != null;
+            _guardTargetVampire = bestVampire;
+            return bestMonster != null || bestPlayer != null || bestVampire != null;
+        }
+
+        private static bool IsGuardVampireTarget(NetVampireRaider vampire)
+        {
+            return vampire != null &&
+                   vampire.IsSpawned &&
+                   vampire.IsAlive;
         }
 
         private bool IsGuardMonsterTarget(NetWildMonster monster)
@@ -1680,6 +1730,11 @@ namespace Civilization.Net
                 return IsGuardPlayerTarget(_guardTargetPlayer);
             }
 
+            if (_guardTargetVampire != null)
+            {
+                return IsGuardVampireTarget(_guardTargetVampire);
+            }
+
             return false;
         }
 
@@ -1693,6 +1748,11 @@ namespace Civilization.Net
             if (_guardTargetPlayer != null)
             {
                 return _guardTargetPlayer.transform.position;
+            }
+
+            if (_guardTargetVampire != null)
+            {
+                return _guardTargetVampire.transform.position;
             }
 
             return _guardPostPosition;
@@ -1866,6 +1926,7 @@ namespace Civilization.Net
         {
             _guardTargetMonster = null;
             _guardTargetPlayer = null;
+            _guardTargetVampire = null;
             _guardCooldownRemaining = 0f;
             _guardReturning = true;
             _path.Clear();
@@ -1875,6 +1936,7 @@ namespace Civilization.Net
         {
             _guardTargetMonster = null;
             _guardTargetPlayer = null;
+            _guardTargetVampire = null;
             _guardCooldownRemaining = 0f;
             _guardReturning = false;
             _path.Clear();
@@ -1959,6 +2021,30 @@ namespace Civilization.Net
                    GuardHealth.Value > 0f &&
                    GuardState.Value != (int)GuardMode.Idle &&
                    GuardState.Value != (int)GuardMode.Down;
+        }
+
+        /// <summary>
+        /// Server-only: returns the defender handle and position for a vampire raider target.
+        /// </summary>
+        public bool ServerTryGetVampireDefender(out DefenderHandle handle, out Vector3 position)
+        {
+            handle = default;
+            position = transform.position;
+            if (!ServerCanBeTargetedByDog())
+            {
+                return false;
+            }
+
+            handle = GuardHandle;
+            return true;
+        }
+
+        /// <summary>
+        /// Server-only: applies vampire raider damage to a stationed guard.
+        /// </summary>
+        public bool ServerApplyVampireDamage(float amount)
+        {
+            return ServerApplyDogDamage(amount);
         }
 
         /// <summary>

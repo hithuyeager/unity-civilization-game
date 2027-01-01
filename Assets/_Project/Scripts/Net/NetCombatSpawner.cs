@@ -41,8 +41,10 @@ namespace Civilization.Net
         private const float RaidVampireMaxHp = 60f;
         private const float RaidVampireMoveSpeed = 3.5f;
         private const float RaidVampireAttackDamage = 12f;
+        private const float RaidVampireWallDamage = 15f;
         private const float RaidVampireAttackIntervalSeconds = 1f;
         private const float RaidVampireAttackRange = 2f;
+        private const float RaidVampireBreachInsetDistance = 2.5f;
 
         private static readonly MonsterSpecies[] FallbackSpawnableSpecies =
         {
@@ -672,8 +674,11 @@ namespace Civilization.Net
                         RaidVampireMaxHp,
                         RaidVampireMoveSpeed,
                         RaidVampireAttackDamage,
+                        RaidVampireWallDamage,
                         RaidVampireAttackIntervalSeconds,
                         RaidVampireAttackRange,
+                        RaidVampireBreachInsetDistance,
+                        state.OwnerId,
                         _landManager);
                     created.Add(raider);
                     networkObject.Spawn();

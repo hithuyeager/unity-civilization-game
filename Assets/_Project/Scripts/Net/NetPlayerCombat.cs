@@ -154,6 +154,12 @@ namespace Civilization.Net
                 NetworkVariableReadPermission.Everyone,
                 NetworkVariableWritePermission.Server);
 
+        private readonly NetworkVariable<FixedString64Bytes> _playerName =
+            new NetworkVariable<FixedString64Bytes>(
+                default,
+                NetworkVariableReadPermission.Everyone,
+                NetworkVariableWritePermission.Server);
+
         private string _captureMessage;
         private float _captureMessageUntil;
         private string _clanMessage;
@@ -365,6 +371,13 @@ namespace Civilization.Net
 
             _health.Value = NetCombatRules.MaxHealth;
             _energy.Value = MaxEnergy;
+            _playerName.Value = default;
+            NetButtons netButtons = FindAnyObjectByType<NetButtons>();
+            if (netButtons != null &&
+                netButtons.TryGetPlayerName(OwnerClientId, out string playerName))
+            {
+                _playerName.Value = new FixedString64Bytes(playerName);
+            }
             _comboIndex = 0;
             _lastAttackTime = float.NegativeInfinity;
             _dodgeReadyTime = float.NegativeInfinity;
@@ -3270,11 +3283,15 @@ namespace Civilization.Net
             bool showMessage = !string.IsNullOrEmpty(_captureMessage) && Time.time < _captureMessageUntil;
             bool showClanMessage = !string.IsNullOrEmpty(_clanMessage) && Time.time < _clanMessageUntil;
             string capturedBossNames = GetCapturedBossNames();
-            float height = 24f + 132f + (showCast ? 22f : 0f) + (showMessage ? 22f : 0f) +
+            float height = 24f + 132f + 22f + (showCast ? 22f : 0f) + (showMessage ? 22f : 0f) +
                            (showClanMessage ? 22f : 0f) + resourceCount * rowHeight + 8f;
             GUI.Box(new Rect(x, y, width, height), "Player");
 
             float lineY = y + 24f;
+            GUI.Label(
+                new Rect(x + 10f, lineY, width - 20f, 22f),
+                $"Name: {_playerName.Value.ToString()}");
+            lineY += 22f;
             GUI.Label(
                 new Rect(x + 10f, lineY, width - 20f, 22f),
                 $"Health: {_health.Value:0}/{MaxHealth:0}");

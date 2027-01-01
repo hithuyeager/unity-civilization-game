@@ -181,6 +181,7 @@ namespace Civilization.Net
         private GateDefenseMode _gateDefenseMode = GateDefenseMode.Idle;
         private NetPlayerCombat _gateTargetPlayer;
         private NetWildMonster _gateTargetMonster;
+        private NetVampireRaider _gateTargetVampire;
         private float _gateAttackCooldownRemaining;
         private Vector3 _gatePostPosition;
         private Quaternion _gatePostRotation = Quaternion.identity;
@@ -486,6 +487,57 @@ namespace Civilization.Net
                    IsGateDefender &&
                    IsAlive &&
                    attackerClientId != _gateDefenseOwnerClientId.Value;
+        }
+
+        /// <summary>
+        /// Server-only: returns the defender handle and position for a vampire raider target.
+        /// </summary>
+        public bool ServerTryGetVampireDefender(out DefenderHandle handle, out Vector3 position)
+        {
+            handle = default;
+            position = transform.position;
+            if (!IsServer || !IsSpawned || !IsGateDefender || !IsAlive)
+            {
+                return false;
+            }
+
+            if (_gateDefenseSession == null)
+            {
+                InitializeGateDefenseSession();
+            }
+
+            if (_gateDefenseSession == null || _gateDefenseSession.IsDown(_gateDefenseHandle))
+            {
+                return false;
+            }
+
+            handle = _gateDefenseHandle;
+            return true;
+        }
+
+        /// <summary>
+        /// Server-only: applies vampire raider damage to this gate defender.
+        /// </summary>
+        public bool ServerApplyVampireDamage(float amount)
+        {
+            if (!IsServer || !IsSpawned || !IsGateDefender || !IsAlive ||
+                amount <= 0f || float.IsNaN(amount) || float.IsInfinity(amount))
+            {
+                return false;
+            }
+
+            if (_gateDefenseSession == null)
+            {
+                InitializeGateDefenseSession();
+            }
+
+            if (_gateDefenseSession == null || _gateDefenseSession.IsDown(_gateDefenseHandle))
+            {
+                return false;
+            }
+
+            TakeDamage(amount, _gateDefenseOwnerClientId.Value);
+            return true;
         }
 
         /// <summary>
@@ -1368,19 +1420,57 @@ namespace Civilization.Net
                 nearestMonsterDistanceSquared = distanceSquared;
             }
 
+            NetVampireRaider nearestVampire = null;
+            float nearestVampireDistanceSquared = float.PositiveInfinity;
+            NetVampireRaider[] vampires = FindObjectsByType<NetVampireRaider>(FindObjectsInactive.Exclude);
+            for (int i = 0; i < vampires.Length; i++)
+            {
+                NetVampireRaider vampire = vampires[i];
+                if (vampire == null ||
+                    !vampire.IsSpawned ||
+                    !vampire.IsAlive)
+                {
+                    continue;
+                }
+
+                float distanceSquared = FlatDistanceSquared(postPosition, vampire.transform.position);
+                if (distanceSquared > maxDistanceSquared ||
+                    distanceSquared >= nearestVampireDistanceSquared)
+                {
+                    continue;
+                }
+
+                nearestVampire = vampire;
+                nearestVampireDistanceSquared = distanceSquared;
+            }
+
             if (nearestPlayer != null &&
                 (nearestMonster == null ||
-                 nearestPlayerDistanceSquared <= nearestMonsterDistanceSquared))
+                 nearestPlayerDistanceSquared <= nearestMonsterDistanceSquared) &&
+                (nearestVampire == null ||
+                 nearestPlayerDistanceSquared <= nearestVampireDistanceSquared))
             {
                 _gateTargetPlayer = nearestPlayer;
                 _gateTargetMonster = null;
+                _gateTargetVampire = null;
                 return true;
             }
 
-            if (nearestMonster != null)
+            if (nearestMonster != null &&
+                (nearestVampire == null ||
+                 nearestMonsterDistanceSquared <= nearestVampireDistanceSquared))
             {
                 _gateTargetPlayer = null;
                 _gateTargetMonster = nearestMonster;
+                _gateTargetVampire = null;
+                return true;
+            }
+
+            if (nearestVampire != null)
+            {
+                _gateTargetPlayer = null;
+                _gateTargetMonster = null;
+                _gateTargetVampire = nearestVampire;
                 return true;
             }
 
@@ -1408,6 +1498,12 @@ namespace Civilization.Net
                        !_gateTargetMonster.IsGateDisplay;
             }
 
+            if (_gateTargetVampire != null)
+            {
+                return _gateTargetVampire.IsSpawned &&
+                       _gateTargetVampire.IsAlive;
+            }
+
             return false;
         }
 
@@ -1430,8 +1526,13 @@ namespace Civilization.Net
                 return _gateTargetPlayer.transform.position;
             }
 
-            return _gateTargetMonster != null
-                ? _gateTargetMonster.transform.position
+            if (_gateTargetMonster != null)
+            {
+                return _gateTargetMonster.transform.position;
+            }
+
+            return _gateTargetVampire != null
+                ? _gateTargetVampire.transform.position
                 : _gatePostPosition;
         }
 
@@ -1554,6 +1655,17 @@ namespace Civilization.Net
                 return true;
             }
 
+            if (_gateTargetVampire != null)
+            {
+                if (!_gateTargetVampire.IsSpawned || !_gateTargetVampire.IsAlive)
+                {
+                    return false;
+                }
+
+                _gateTargetVampire.TakeDamage(attackDamage, _gateDefenseOwnerClientId.Value);
+                return true;
+            }
+
             return false;
         }
 
@@ -1615,6 +1727,7 @@ namespace Civilization.Net
         {
             _gateTargetPlayer = null;
             _gateTargetMonster = null;
+            _gateTargetVampire = null;
         }
 
         private void ApplyGateDefensePostPose()
