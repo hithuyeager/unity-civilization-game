@@ -1069,6 +1069,52 @@ namespace Civilization.Net
                 }
             }
 
+            NetPlayerCombat[] players = FindObjectsByType<NetPlayerCombat>(FindObjectsInactive.Exclude);
+            for (int i = 0; i < players.Length; i++)
+            {
+                NetPlayerCombat player = players[i];
+                if (player == null || player == this || !player.IsSpawned || !player.IsAlive)
+                {
+                    continue;
+                }
+
+                Vector3 playerPosition = player.transform.position;
+                float playerDistanceSquared = (playerPosition - origin).sqrMagnitude;
+                if (playerDistanceSquared > DragonFireRange * DragonFireRange)
+                {
+                    continue;
+                }
+
+                if (player.IsDragonMounted)
+                {
+                    if (player.DragonHealth <= 0f)
+                    {
+                        continue;
+                    }
+
+                    player.ApplyDragonDamage(DragonFireDamage);
+                }
+                else
+                {
+                    if (player.IsRespawnProtected)
+                    {
+                        continue;
+                    }
+
+                    player.ApplyDamage(DragonFireDamage);
+                }
+
+                damagedAnyTarget = true;
+                float playerDx = playerPosition.x - origin.x;
+                float playerDz = playerPosition.z - origin.z;
+                float playerHorizontalDistanceSquared = playerDx * playerDx + playerDz * playerDz;
+                if (playerHorizontalDistanceSquared < nearestDistanceSquared)
+                {
+                    nearestDistanceSquared = playerHorizontalDistanceSquared;
+                    nearestTargetPoint = playerPosition;
+                }
+            }
+
             SpawnDragonFireVisual(origin, nearestTargetPoint, damagedAnyTarget);
             SpawnDragonFireVisualRpc(origin, nearestTargetPoint, damagedAnyTarget);
         }
