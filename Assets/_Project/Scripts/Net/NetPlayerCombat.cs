@@ -126,6 +126,7 @@ namespace Civilization.Net
             "F2 - Test spawn Bird (host)",
             "F3 - Test spawn Horse (host)",
             "F4 - Test spawn next ground boss (host)",
+            "F5 - Test night raid (host)",
 #endif
             "H - Toggle help panel"
         };
@@ -701,6 +702,11 @@ namespace Civilization.Net
             {
                 RequestTestSpawnRpc(TestSpawnBoss);
             }
+
+            if (keyboard.f5Key.wasPressedThisFrame)
+            {
+                RequestTestNightRaidRpc();
+            }
 #endif
 
             if (keyboard.hKey.wasPressedThisFrame)
@@ -753,6 +759,30 @@ namespace Civilization.Net
             }
 
             spawner.ServerTestSpawn(spawnKind, transform);
+        }
+
+        [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
+        private void RequestTestNightRaidRpc()
+        {
+            if (!IsServer || !IsSpawned)
+            {
+                return;
+            }
+
+            NetworkManager manager = NetworkManager.Singleton;
+            if (manager == null || !manager.IsHost || OwnerClientId != manager.LocalClientId)
+            {
+                return;
+            }
+
+            NetCombatSpawner spawner = FindAnyObjectByType<NetCombatSpawner>();
+            if (spawner == null)
+            {
+                Debug.LogError("[NetPlayerCombat] Test night raid failed: no NetCombatSpawner in the scene.");
+                return;
+            }
+
+            spawner.ServerStartTestNightRaid(OwnerClientId);
         }
 
         private bool TryGetOwnGateFrame(out GateFrame frame)
@@ -2133,6 +2163,7 @@ namespace Civilization.Net
             NetWildMonster nearestMonster = FindNearestLivingMonster();
             NetPlayerCombat nearestPlayer = FindNearestLivingPlayer();
             NetNpc nearestGuard = FindNearestAttackableGuard();
+            NetVampireRaider nearestVampire = FindNearestLivingVampire();
             float bossDistanceSq = nearestBoss != null
                 ? (nearestBoss.transform.position - origin).sqrMagnitude
                 : float.PositiveInfinity;
@@ -2145,9 +2176,14 @@ namespace Civilization.Net
             float guardDistanceSq = nearestGuard != null
                 ? (nearestGuard.transform.position - origin).sqrMagnitude
                 : float.PositiveInfinity;
+            float vampireDistanceSq = nearestVampire != null
+                ? (nearestVampire.transform.position - origin).sqrMagnitude
+                : float.PositiveInfinity;
             float nearestHostileDistanceSq = Mathf.Min(
-                monsterDistanceSq,
-                Mathf.Min(playerDistanceSq, guardDistanceSq));
+                vampireDistanceSq,
+                Mathf.Min(
+                    monsterDistanceSq,
+                    Mathf.Min(playerDistanceSq, guardDistanceSq)));
             if (nearestBoss != null &&
                 (float.IsPositiveInfinity(nearestHostileDistanceSq) ||
                  bossDistanceSq < nearestHostileDistanceSq))
@@ -2162,13 +2198,26 @@ namespace Civilization.Net
             _comboIndex = NetCombatRules.GetNextComboIndex(_comboIndex);
             if (nearestGuard != null &&
                 guardDistanceSq <= playerDistanceSq &&
-                guardDistanceSq <= monsterDistanceSq)
+                guardDistanceSq <= monsterDistanceSq &&
+                guardDistanceSq <= vampireDistanceSq)
             {
                 nearestGuard.ServerApplyDamage(damage, OwnerClientId);
                 return;
             }
 
-            if (nearestPlayer != null && playerDistanceSq < monsterDistanceSq)
+            if (nearestVampire != null &&
+                vampireDistanceSq <= playerDistanceSq &&
+                vampireDistanceSq <= monsterDistanceSq &&
+                vampireDistanceSq <= guardDistanceSq)
+            {
+                nearestVampire.TakeDamage(damage, OwnerClientId);
+                return;
+            }
+
+            if (nearestPlayer != null &&
+                playerDistanceSq <= monsterDistanceSq &&
+                playerDistanceSq <= vampireDistanceSq &&
+                playerDistanceSq <= guardDistanceSq)
             {
                 nearestPlayer.ApplyDamage(damage);
                 return;
@@ -2812,6 +2861,39 @@ namespace Civilization.Net
                 }
 
                 nearest = monster;
+                nearestDistanceSquared = distanceSquared;
+            }
+
+            return nearest;
+        }
+
+        private NetVampireRaider FindNearestLivingVampire()
+        {
+            NetVampireRaider nearest = null;
+            float nearestDistanceSquared = NetCombatRules.AttackRange * NetCombatRules.AttackRange;
+            Vector3 origin = transform.position;
+            NetVampireRaider[] vampires = FindObjectsByType<NetVampireRaider>(FindObjectsInactive.Exclude);
+
+            for (int i = 0; i < vampires.Length; i++)
+            {
+                NetVampireRaider vampire = vampires[i];
+                if (vampire == null || !vampire.IsSpawned || !vampire.IsAlive)
+                {
+                    continue;
+                }
+
+                if (!IsTargetInFront(vampire.transform.position))
+                {
+                    continue;
+                }
+
+                float distanceSquared = (vampire.transform.position - origin).sqrMagnitude;
+                if (distanceSquared > nearestDistanceSquared)
+                {
+                    continue;
+                }
+
+                nearest = vampire;
                 nearestDistanceSquared = distanceSquared;
             }
 

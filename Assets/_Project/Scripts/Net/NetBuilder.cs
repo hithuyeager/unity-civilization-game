@@ -710,6 +710,29 @@ namespace Civilization.Net
         }
 
         /// <summary>
+        /// Server-only lookup of every placed building center, used for nighttime raid spawn clearance.
+        /// </summary>
+        public static void CopyServerBuildingPositions(List<Vector3> positions)
+        {
+            if (positions == null)
+            {
+                return;
+            }
+
+            positions.Clear();
+            if (s_serverRegistry == null)
+            {
+                return;
+            }
+
+            for (int i = 0; i < s_serverRegistry.PlacedBuildings.Count; i++)
+            {
+                HomeFootprint footprint = s_serverRegistry.PlacedBuildings[i];
+                positions.Add(new Vector3(footprint.Center.x, 0f, footprint.Center.y));
+            }
+        }
+
+        /// <summary>
         /// Server-only lookup for the home placement of a player, used for death respawn.
         /// </summary>
         public static bool TryGetServerHomePlacement(

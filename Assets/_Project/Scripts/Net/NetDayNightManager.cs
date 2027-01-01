@@ -1,3 +1,4 @@
+using System;
 using Civilization.DayNight;
 using Unity.Netcode;
 using UnityEngine;
@@ -29,6 +30,9 @@ namespace Civilization.Net
 
         private NetDayNightServerClock _serverClock;
         private bool _ready;
+
+        public event Action NightStarted;
+        public event Action DayStarted;
 
         public bool IsReady => IsSpawned && _ready;
         public bool IsServerClockRunning => IsServer && IsSpawned && _serverClock != null;
@@ -94,9 +98,24 @@ namespace Civilization.Net
 
         private void PublishState(NetDayNightState state)
         {
+            DayNightPhase previousPhase = _state.Value.Phase;
             if (!_state.Value.Equals(state))
             {
                 _state.Value = state;
+            }
+
+            if (previousPhase == state.Phase)
+            {
+                return;
+            }
+
+            if (state.Phase == DayNightPhase.Night)
+            {
+                NightStarted?.Invoke();
+            }
+            else if (previousPhase == DayNightPhase.Night)
+            {
+                DayStarted?.Invoke();
             }
         }
     }

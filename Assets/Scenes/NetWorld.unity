@@ -1299,6 +1299,7 @@ MonoBehaviour:
   netBossPrefab: {fileID: 3279046602009640968, guid: 41784fd93abf8fe4e9fa9ad299d35023, type: 3}
   bossDefinitions:
   - {fileID: 11400000, guid: fd56ef49f23e4f41838ccb54d60832b1, type: 2}
+  netVampirePrefab: {fileID: 5914819981716751062, guid: ed6b4dc1b1c8c3848974b8af8c999eae, type: 3}
 --- !u!1 &1486251846
 GameObject:
   m_ObjectHideFlags: 0

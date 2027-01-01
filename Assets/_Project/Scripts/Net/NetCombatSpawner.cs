@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using Civilization.DayNight;
 using Civilization.Monsters;
 using Civilization.World;
 using Unity.Netcode;
@@ -25,6 +26,23 @@ namespace Civilization.Net
         private const int TestSpawnBird = 2;
         private const int TestSpawnHorse = 3;
         private const int TestSpawnBoss = 4;
+        private const int RaidRequiredClanLevel = 2;
+        private const int RaidVampireCount = 3;
+        private const float RaidSpawnRetrySeconds = 5f;
+        private const float RaidSpawnDistanceMin = 14f;
+        private const float RaidSpawnDistanceMax = 22f;
+        private const float RaidSpawnDistanceStep = 2f;
+        private const float RaidSpawnAlongOffset = 3f;
+        private const float RaidSpawnMinimumSeparation = 2f;
+        private const float RaidSpawnBuildingClearance = 4.5f;
+        private const float RaidSpawnResourceClearance = 2.5f;
+        private const float RaidSpawnPerimeterClearance = 1.5f;
+        private const float RaidSpawnHeightOffset = 1f;
+        private const float RaidVampireMaxHp = 60f;
+        private const float RaidVampireMoveSpeed = 3.5f;
+        private const float RaidVampireAttackDamage = 12f;
+        private const float RaidVampireAttackIntervalSeconds = 1f;
+        private const float RaidVampireAttackRange = 2f;
 
         private static readonly MonsterSpecies[] FallbackSpawnableSpecies =
         {
@@ -59,6 +77,9 @@ namespace Civilization.Net
         [SerializeField] private GameObject netBossPrefab;
         [SerializeField] private BossDefinition[] bossDefinitions = Array.Empty<BossDefinition>();
 
+        [Header("Night Raid")]
+        [SerializeField] private GameObject netVampirePrefab;
+
         private readonly List<float> _pendingHorseRespawns = new List<float>();
         private readonly List<NetWildMonster.WallSegment2D> _spawnWallSegments =
             new List<NetWildMonster.WallSegment2D>();
@@ -69,6 +90,25 @@ namespace Civilization.Net
         private readonly List<PendingBossRespawn> _pendingBossRespawns =
             new List<PendingBossRespawn>();
         private readonly List<NetWildMonster> _testSpawns = new List<NetWildMonster>();
+        private readonly Dictionary<ulong, OwnerRaidState> _raidStates =
+            new Dictionary<ulong, OwnerRaidState>();
+        private readonly List<NightRaidSpawnCandidate> _raidSpawnCandidates =
+            new List<NightRaidSpawnCandidate>();
+        private readonly List<Vector3> _raidSelectedPositions = new List<Vector3>();
+        private readonly List<PerimeterSegmentSnapshot> _raidOwnerSegments =
+            new List<PerimeterSegmentSnapshot>();
+        private readonly List<Vector3> _raidBuildingObstacles = new List<Vector3>();
+        private readonly List<Vector3> _raidResourceObstacles = new List<Vector3>();
+        private readonly List<string> _raidResourceObstacleNames = new List<string>();
+        private int _raidFailExterior;
+        private int _raidFailWalkable;
+        private int _raidFailClear;
+        private int _raidFailInsideMap;
+        private bool _raidHasFirstCandidate;
+        private Vector3 _raidFirstCandidatePosition;
+        private string _raidFirstBlockingCollider;
+        private NetDayNightManager _raidDayNightManager;
+        private NetDayNightManager _subscribedRaidDayNightManager;
         private int _nextTestBossIndex;
         private HexGridManager _gridManager;
         private NetLandManager _landManager;
@@ -85,6 +125,19 @@ namespace Civilization.Net
             public string BossId;
             public BossDefinition Definition;
             public float RemainingSeconds;
+        }
+
+        private sealed class OwnerRaidState
+        {
+            public OwnerRaidState(ulong ownerId, NightRaidSession session)
+            {
+                OwnerId = ownerId;
+                Session = session;
+            }
+
+            public ulong OwnerId { get; }
+            public NightRaidSession Session { get; }
+            public List<NetVampireRaider> Vampires { get; } = new List<NetVampireRaider>();
         }
 
         private readonly struct ResolvedMonster
@@ -127,17 +180,25 @@ namespace Civilization.Net
 
         private void Update()
         {
-            if (!IsServer || !IsSpawned || !enableSpawning)
+            if (!IsServer || !IsSpawned)
             {
                 return;
             }
 
-            UpdateHorseRespawns();
-            UpdateBossRespawns();
+            if (enableSpawning)
+            {
+                UpdateHorseRespawns();
+                UpdateBossRespawns();
+            }
+
+            UpdateNightRaid(Time.deltaTime);
         }
 
         public override void OnNetworkDespawn()
         {
+            UnwireRaidDayNightEvents();
+            CleanupAllRaidVampires();
+            _raidStates.Clear();
             _pendingHorseRespawns.Clear();
             _pendingBossRespawns.Clear();
             _testSpawns.Clear();
@@ -156,7 +217,7 @@ namespace Civilization.Net
 
         public override void OnNetworkSpawn()
         {
-            if (!IsServer || !enableSpawning)
+            if (!IsServer)
             {
                 return;
             }
@@ -169,6 +230,12 @@ namespace Civilization.Net
 
             _gridManager = FindAnyObjectByType<HexGridManager>();
             _landManager = FindAnyObjectByType<NetLandManager>();
+            WireRaidDayNightEvents();
+
+            if (!enableSpawning)
+            {
+                return;
+            }
 
             if (TryValidateWildMonsterPrefab(manager) &&
                 TryCachePlaneBounds(out Bounds planeBounds, out float minX, out float maxX,
@@ -198,6 +265,12 @@ namespace Civilization.Net
             }
 
             SpawnInitialBosses();
+        }
+
+        public override void OnDestroy()
+        {
+            UnwireRaidDayNightEvents();
+            base.OnDestroy();
         }
 
         public void ServerTestSpawn(int spawnKind, Transform requester)
@@ -300,6 +373,697 @@ namespace Civilization.Net
                     _testSpawns.Add(boss);
                 }
             }
+        }
+
+        public void ServerStartTestNightRaid(ulong ownerId)
+        {
+            if (!IsServer || !IsSpawned)
+            {
+                return;
+            }
+
+            NetworkManager manager = NetworkManager.Singleton;
+            if (manager == null || !manager.IsHost || ownerId != manager.LocalClientId)
+            {
+                return;
+            }
+
+            if (_gridManager == null)
+            {
+                _gridManager = FindAnyObjectByType<HexGridManager>();
+            }
+
+            if (_landManager == null)
+            {
+                _landManager = FindAnyObjectByType<NetLandManager>();
+            }
+
+            if (_gridManager == null || _landManager == null)
+            {
+                Debug.LogWarning("[NetCombatSpawner] Test night raid failed: missing grid or land manager.", this);
+                return;
+            }
+
+            if (!NetBuilder.TryGetServerHomePlacement(ownerId, out _, out _, out _))
+            {
+                Debug.LogWarning("[NetCombatSpawner] Test night raid failed: host has no Home.", this);
+                return;
+            }
+
+            if (CountIntactRaidSegments(ownerId) <= 0)
+            {
+                Debug.LogWarning("[NetCombatSpawner] Test night raid failed: host has no intact perimeter.", this);
+                return;
+            }
+
+            ResetRaidForOwner(ownerId);
+            var state = new OwnerRaidState(
+                ownerId,
+                new NightRaidSession(new NightRaidSettings(
+                    1,
+                    RaidVampireCount,
+                    RaidSpawnRetrySeconds)));
+            _raidStates[ownerId] = state;
+            state.Session.BeginNight(true);
+            AttemptSpawnRaidForOwner(state);
+        }
+
+        private void WireRaidDayNightEvents()
+        {
+            if (_raidDayNightManager == null)
+            {
+                _raidDayNightManager = FindAnyObjectByType<NetDayNightManager>();
+            }
+
+            if (_raidDayNightManager == null ||
+                _subscribedRaidDayNightManager == _raidDayNightManager)
+            {
+                return;
+            }
+
+            UnwireRaidDayNightEvents();
+            _subscribedRaidDayNightManager = _raidDayNightManager;
+            _subscribedRaidDayNightManager.NightStarted += HandleNightStarted;
+            _subscribedRaidDayNightManager.DayStarted += HandleDayStarted;
+        }
+
+        private void UnwireRaidDayNightEvents()
+        {
+            if (_subscribedRaidDayNightManager != null)
+            {
+                _subscribedRaidDayNightManager.NightStarted -= HandleNightStarted;
+                _subscribedRaidDayNightManager.DayStarted -= HandleDayStarted;
+                _subscribedRaidDayNightManager = null;
+            }
+        }
+
+        private void HandleNightStarted()
+        {
+            if (!IsServer || !IsSpawned)
+            {
+                return;
+            }
+
+            CleanupAllRaidVampires();
+            StartNightRaidForEligiblePlayers();
+        }
+
+        private void HandleDayStarted()
+        {
+            if (!IsServer || !IsSpawned)
+            {
+                return;
+            }
+
+            CleanupAllRaidVampires();
+        }
+
+        private void StartNightRaidForEligiblePlayers()
+        {
+            if (_gridManager == null)
+            {
+                _gridManager = FindAnyObjectByType<HexGridManager>();
+            }
+
+            if (_landManager == null)
+            {
+                _landManager = FindAnyObjectByType<NetLandManager>();
+            }
+
+            if (_gridManager == null || _landManager == null)
+            {
+                return;
+            }
+
+            var seenOwners = new HashSet<ulong>();
+            NetLandPlayer[] players = FindObjectsByType<NetLandPlayer>(FindObjectsInactive.Exclude);
+            for (int i = 0; i < players.Length; i++)
+            {
+                NetLandPlayer player = players[i];
+                if (player == null || !player.IsSpawned)
+                {
+                    continue;
+                }
+
+                ulong ownerId = player.OwnerClientId;
+                if (!seenOwners.Add(ownerId))
+                {
+                    continue;
+                }
+
+                if (!NetBuilder.TryGetServerHomePlacement(ownerId, out _, out _, out _))
+                {
+                    continue;
+                }
+
+                int clanLevel = player.ServerGetClanLevel();
+                int intactSegments = CountIntactRaidSegments(ownerId);
+                if (!NightRaidRules.IsEligible(
+                        clanLevel,
+                        true,
+                        intactSegments,
+                        RaidRequiredClanLevel))
+                {
+                    continue;
+                }
+
+                var state = new OwnerRaidState(
+                    ownerId,
+                    new NightRaidSession(new NightRaidSettings(
+                        RaidRequiredClanLevel,
+                        RaidVampireCount,
+                        RaidSpawnRetrySeconds)));
+                _raidStates[ownerId] = state;
+                if (state.Session.BeginNight(true))
+                {
+                    AttemptSpawnRaidForOwner(state);
+                }
+            }
+        }
+
+        private void UpdateNightRaid(float deltaTime)
+        {
+            if (_subscribedRaidDayNightManager == null)
+            {
+                WireRaidDayNightEvents();
+            }
+
+            if (_raidStates.Count == 0 ||
+                float.IsNaN(deltaTime) ||
+                float.IsInfinity(deltaTime) ||
+                deltaTime <= 0f)
+            {
+                return;
+            }
+
+            foreach (OwnerRaidState state in _raidStates.Values)
+            {
+                PruneRaidVampires(state);
+                if (state.Session.Tick(deltaTime))
+                {
+                    AttemptSpawnRaidForOwner(state);
+                }
+            }
+        }
+
+        private void ResetRaidForOwner(ulong ownerId)
+        {
+            if (!_raidStates.TryGetValue(ownerId, out OwnerRaidState state))
+            {
+                return;
+            }
+
+            state.Session.Reset();
+            DespawnRaidVampires(state.Vampires);
+            _raidStates.Remove(ownerId);
+        }
+
+        private void AttemptSpawnRaidForOwner(OwnerRaidState state)
+        {
+            if (state == null || state.Session == null || !state.Session.IsPending)
+            {
+                return;
+            }
+
+            NetworkManager manager = NetworkManager.Singleton;
+            if (!TryValidateVampirePrefab(manager))
+            {
+                state.Session.NotifySpawnMissed();
+                return;
+            }
+
+            if (_gridManager == null || _landManager == null)
+            {
+                state.Session.NotifySpawnMissed();
+                return;
+            }
+
+            BuildRaidSpawnCandidates(state.OwnerId);
+            _raidSelectedPositions.Clear();
+            bool selected = NightRaidSpawnSelector.TrySelect(
+                _raidSpawnCandidates,
+                state.Session.Settings.VampireCount,
+                RaidSpawnMinimumSeparation,
+                _raidSelectedPositions);
+            if (!selected)
+            {
+                bool hasHome = NetBuilder.TryGetServerHomePlacement(
+                    state.OwnerId,
+                    out var homeOut1,
+                    out var homeOut2,
+                    out var homeOut3);
+                bool hasGate = _landManager.TryGetGateKey(state.OwnerId, out WallEdgeKey gateKey);
+                Vector3 gatePosition = Vector3.zero;
+                if (hasGate && _gridManager != null)
+                {
+                    TerritoryGeometry.GetHexEdgeGeometry(
+                        _gridManager.HexToWorld(gateKey.Hex),
+                        _gridManager.HexRadius,
+                        gateKey.EdgeIndex,
+                        out _,
+                        out _,
+                        out gatePosition,
+                        out _);
+                }
+
+                Vector3 firstCandidatePosition = _raidHasFirstCandidate
+                    ? _raidFirstCandidatePosition
+                    : Vector3.zero;
+                string blocker = string.IsNullOrEmpty(_raidFirstBlockingCollider)
+                    ? "none"
+                    : _raidFirstBlockingCollider;
+                Debug.LogWarning(
+                    $"[NetCombatSpawner] Night raid spawn failed for player {state.OwnerId}: " +
+                    $"{_raidSpawnCandidates.Count} spawn candidate(s); " +
+                    $"failed exterior={_raidFailExterior}, walkable={_raidFailWalkable}, " +
+                    $"clear={_raidFailClear}, insideMap={_raidFailInsideMap}; " +
+                    $"Home={(hasHome ? $"{homeOut1}, {homeOut2}, {homeOut3}" : "missing")}; " +
+                    $"Gate={(hasGate ? gatePosition.ToString() : "missing")}; " +
+                    $"FirstCandidate={firstCandidatePosition}; FirstBlocker={blocker}.",
+                    this);
+                state.Session.NotifySpawnMissed();
+                return;
+            }
+
+            var created = new List<NetVampireRaider>(_raidSelectedPositions.Count);
+            try
+            {
+                float groundY = HexGridManager.RegionGroundY;
+                for (int i = 0; i < _raidSelectedPositions.Count; i++)
+                {
+                    Vector3 spawnPosition = _raidSelectedPositions[i];
+                    GameObject vampireObject = Instantiate(
+                        netVampirePrefab,
+                        new Vector3(
+                            spawnPosition.x,
+                            groundY + RaidSpawnHeightOffset,
+                            spawnPosition.z),
+                        Quaternion.identity);
+                    vampireObject.name = "NetVampire";
+                    NetworkObject networkObject = vampireObject.GetComponent<NetworkObject>();
+                    NetVampireRaider raider = vampireObject.GetComponent<NetVampireRaider>();
+                    if (networkObject == null || raider == null)
+                    {
+                        Destroy(vampireObject);
+                        break;
+                    }
+
+                    raider.Configure(
+                        RaidVampireMaxHp,
+                        RaidVampireMoveSpeed,
+                        RaidVampireAttackDamage,
+                        RaidVampireAttackIntervalSeconds,
+                        RaidVampireAttackRange,
+                        _landManager);
+                    created.Add(raider);
+                    networkObject.Spawn();
+                }
+            }
+            catch (Exception exception)
+            {
+                Debug.LogException(exception, this);
+                DespawnRaidVampires(created);
+            }
+
+            if (!NightRaidRules.CanCommitSpawn(created.Count, state.Session.Settings.VampireCount) ||
+                !state.Session.NotifySpawnCommitted(created.Count))
+            {
+                DespawnRaidVampires(created);
+                state.Session.NotifySpawnMissed();
+                return;
+            }
+
+            state.Vampires.AddRange(created);
+        }
+
+        private void BuildRaidSpawnCandidates(ulong ownerId)
+        {
+            _raidSpawnCandidates.Clear();
+            _raidOwnerSegments.Clear();
+            _raidBuildingObstacles.Clear();
+            _raidResourceObstacles.Clear();
+            _raidResourceObstacleNames.Clear();
+            _raidFailExterior = 0;
+            _raidFailWalkable = 0;
+            _raidFailClear = 0;
+            _raidFailInsideMap = 0;
+            _raidHasFirstCandidate = false;
+            _raidFirstCandidatePosition = Vector3.zero;
+            _raidFirstBlockingCollider = null;
+            if (_gridManager == null || _landManager == null)
+            {
+                return;
+            }
+
+            HashSet<HexCoord> outsideHexes =
+                LandPurchaseRules.FindOutsideHexes(_gridManager.Tiles, _gridManager.NeighborDirections);
+            BuildOwnerPerimeterSegments(ownerId, outsideHexes, _raidOwnerSegments);
+            _raidOwnerSegments.Sort((first, second) =>
+                NightRaidTargeting.CompareWallKeys(first.Key, second.Key));
+
+            NetBuilder.CopyServerBuildingPositions(_raidBuildingObstacles);
+
+            ResourceNode[] resourceNodes = FindObjectsByType<ResourceNode>(FindObjectsInactive.Exclude);
+            for (int i = 0; i < resourceNodes.Length; i++)
+            {
+                ResourceNode node = resourceNodes[i];
+                if (node != null)
+                {
+                    _raidResourceObstacles.Add(node.transform.position);
+                    _raidResourceObstacleNames.Add(node.name);
+                }
+            }
+
+            for (int segmentIndex = 0; segmentIndex < _raidOwnerSegments.Count; segmentIndex++)
+            {
+                PerimeterSegmentSnapshot segment = _raidOwnerSegments[segmentIndex];
+                if (!segment.IsIntact)
+                {
+                    continue;
+                }
+
+                Vector3 outward = segment.Outward;
+                outward.y = 0f;
+                if (outward.sqrMagnitude <= 0.0001f)
+                {
+                    continue;
+                }
+
+                outward.Normalize();
+                Vector3 tangent = new Vector3(-outward.z, 0f, outward.x);
+                int stepGuard = 0;
+                for (float distance = RaidSpawnDistanceMin;
+                     distance <= RaidSpawnDistanceMax + 0.0001f && stepGuard < 256;
+                     distance += RaidSpawnDistanceStep, stepGuard++)
+                {
+                    ConsiderRaidSpawnPosition(
+                        segment.Midpoint + outward * distance,
+                        ownerId,
+                        outsideHexes);
+                    if (RaidSpawnAlongOffset > 0f)
+                    {
+                        ConsiderRaidSpawnPosition(
+                            segment.Midpoint + outward * distance + tangent * RaidSpawnAlongOffset,
+                            ownerId,
+                            outsideHexes);
+                        ConsiderRaidSpawnPosition(
+                            segment.Midpoint + outward * distance - tangent * RaidSpawnAlongOffset,
+                            ownerId,
+                            outsideHexes);
+                    }
+                }
+            }
+        }
+
+        private void BuildOwnerPerimeterSegments(
+            ulong ownerId,
+            HashSet<HexCoord> outsideHexes,
+            List<PerimeterSegmentSnapshot> segments)
+        {
+            segments.Clear();
+            if (_gridManager == null || _landManager == null || outsideHexes == null)
+            {
+                return;
+            }
+
+            var exposedKeys = new List<WallEdgeKey>();
+            var validGateKeys = new HashSet<WallEdgeKey>();
+            NetLandWallRules.BuildOwnerPerimeter(
+                _gridManager.Tiles,
+                _gridManager.NeighborDirections,
+                ownerId,
+                outsideHexes,
+                exposedKeys,
+                validGateKeys);
+            bool hasGate = _landManager.TryGetGateKey(ownerId, out WallEdgeKey gateKey);
+            for (int i = 0; i < exposedKeys.Count; i++)
+            {
+                WallEdgeKey key = exposedKeys[i];
+                bool isGate = hasGate && key.Equals(gateKey);
+                float hp = _landManager.TryGetWallHp(ownerId, key, out float storedHp)
+                    ? storedHp
+                    : 1f;
+                TerritoryGeometry.GetHexEdgeGeometry(
+                    _gridManager.HexToWorld(key.Hex),
+                    _gridManager.HexRadius,
+                    key.EdgeIndex,
+                    out Vector3 start,
+                    out Vector3 end,
+                    out Vector3 midpoint,
+                    out Vector3 outward);
+                segments.Add(new PerimeterSegmentSnapshot(
+                    key,
+                    isGate,
+                    hp,
+                    hp,
+                    start,
+                    end,
+                    midpoint,
+                    outward));
+            }
+        }
+
+        private int CountIntactRaidSegments(ulong ownerId)
+        {
+            if (_gridManager == null || _landManager == null)
+            {
+                return 0;
+            }
+
+            HashSet<HexCoord> outsideHexes =
+                LandPurchaseRules.FindOutsideHexes(_gridManager.Tiles, _gridManager.NeighborDirections);
+            _raidOwnerSegments.Clear();
+            BuildOwnerPerimeterSegments(ownerId, outsideHexes, _raidOwnerSegments);
+            int count = 0;
+            for (int i = 0; i < _raidOwnerSegments.Count; i++)
+            {
+                if (_raidOwnerSegments[i].IsIntact)
+                {
+                    count++;
+                }
+            }
+
+            return count;
+        }
+
+        private void ConsiderRaidSpawnPosition(
+            Vector3 position,
+            ulong ownerId,
+            HashSet<HexCoord> outsideHexes)
+        {
+            bool isFinite = IsFinite(position);
+            bool isInsideMap = false;
+            bool isWalkable = false;
+            bool isExterior = false;
+            if (isFinite && _gridManager != null)
+            {
+                HexCoord coord = _gridManager.WorldToHex(position);
+                if (_gridManager.Tiles.TryGetValue(coord, out HexTileData tile))
+                {
+                    isInsideMap = true;
+                    isWalkable = tile.Biome != BiomeType.RiverLake;
+                    isExterior = !tile.IsOwned &&
+                                 outsideHexes != null &&
+                                 outsideHexes.Contains(coord);
+                }
+            }
+
+            if (!isInsideMap)
+            {
+                _raidFailInsideMap++;
+            }
+
+            if (!isWalkable)
+            {
+                _raidFailWalkable++;
+            }
+
+            if (!isExterior)
+            {
+                _raidFailExterior++;
+            }
+
+            bool isClear = isFinite && IsRaidPointClearOfObstacles(position);
+            if (!isClear)
+            {
+                _raidFailClear++;
+            }
+
+            Vector3 candidatePosition = new Vector3(position.x, 0f, position.z);
+            if (!_raidHasFirstCandidate)
+            {
+                _raidHasFirstCandidate = true;
+                _raidFirstCandidatePosition = candidatePosition;
+            }
+            _raidSpawnCandidates.Add(new NightRaidSpawnCandidate(
+                candidatePosition,
+                isExterior,
+                isWalkable,
+                isClear,
+                isInsideMap));
+        }
+
+        private bool IsRaidPointClearOfObstacles(Vector3 position)
+        {
+            for (int i = 0; i < _raidBuildingObstacles.Count; i++)
+            {
+                if (NightRaidTargeting.FlatDistance(position, _raidBuildingObstacles[i]) <
+                    RaidSpawnBuildingClearance)
+                {
+                    if (string.IsNullOrEmpty(_raidFirstBlockingCollider))
+                    {
+                        _raidFirstBlockingCollider =
+                            $"Building@{_raidBuildingObstacles[i]}";
+                    }
+
+                    return false;
+                }
+            }
+
+            for (int i = 0; i < _raidResourceObstacles.Count; i++)
+            {
+                if (NightRaidTargeting.FlatDistance(position, _raidResourceObstacles[i]) <
+                    RaidSpawnResourceClearance)
+                {
+                    if (string.IsNullOrEmpty(_raidFirstBlockingCollider))
+                    {
+                        string resourceName = i < _raidResourceObstacleNames.Count
+                            ? _raidResourceObstacleNames[i]
+                            : "Resource";
+                        _raidFirstBlockingCollider =
+                            $"{resourceName}@{_raidResourceObstacles[i]}";
+                    }
+
+                    return false;
+                }
+            }
+
+            for (int i = 0; i < _raidOwnerSegments.Count; i++)
+            {
+                PerimeterSegmentSnapshot segment = _raidOwnerSegments[i];
+                if (!segment.IsIntact)
+                {
+                    continue;
+                }
+
+                Vector3 closest = NightRaidTargeting.ClosestPointOnSegmentXZ(
+                    position,
+                    segment.Start,
+                    segment.End);
+                if (NightRaidTargeting.FlatDistance(position, closest) <
+                    RaidSpawnPerimeterClearance)
+                {
+                    if (string.IsNullOrEmpty(_raidFirstBlockingCollider))
+                    {
+                        _raidFirstBlockingCollider =
+                            $"Wall@{segment.Key} ({(segment.IsGate ? "gate" : "wall")})";
+                    }
+
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private void PruneRaidVampires(OwnerRaidState state)
+        {
+            for (int i = state.Vampires.Count - 1; i >= 0; i--)
+            {
+                NetVampireRaider raider = state.Vampires[i];
+                if (raider == null || !raider.IsSpawned || !raider.IsAlive)
+                {
+                    state.Vampires.RemoveAt(i);
+                }
+            }
+        }
+
+        private void CleanupAllRaidVampires()
+        {
+            foreach (OwnerRaidState state in _raidStates.Values)
+            {
+                if (state == null)
+                {
+                    continue;
+                }
+
+                state.Session?.Reset();
+                DespawnRaidVampires(state.Vampires);
+            }
+
+            _raidStates.Clear();
+        }
+
+        private static void DespawnRaidVampires(List<NetVampireRaider> vampires)
+        {
+            if (vampires == null)
+            {
+                return;
+            }
+
+            for (int i = 0; i < vampires.Count; i++)
+            {
+                NetVampireRaider raider = vampires[i];
+                if (raider == null)
+                {
+                    continue;
+                }
+
+                NetworkObject networkObject = raider.NetworkObject;
+                if (networkObject != null && networkObject.IsSpawned)
+                {
+                    networkObject.Despawn(true);
+                }
+                else if (raider.gameObject != null)
+                {
+                    Destroy(raider.gameObject);
+                }
+            }
+
+            vampires.Clear();
+        }
+
+        private bool TryValidateVampirePrefab(NetworkManager manager)
+        {
+            if (netVampirePrefab == null)
+            {
+                Debug.LogError(
+                    "[NetCombatSpawner] NetVampire prefab is missing. Run Tools/Setup Net Vampires.",
+                    this);
+                return false;
+            }
+
+            if (netVampirePrefab.GetComponent<NetworkObject>() == null ||
+                netVampirePrefab.GetComponent<NetVampireRaider>() == null)
+            {
+                Debug.LogError(
+                    "[NetCombatSpawner] NetVampire prefab requires NetworkObject and NetVampireRaider.",
+                    this);
+                return false;
+            }
+
+            if (manager == null ||
+                manager.NetworkConfig == null ||
+                manager.NetworkConfig.Prefabs == null ||
+                !manager.NetworkConfig.Prefabs.Contains(netVampirePrefab))
+            {
+                Debug.LogError(
+                    "[NetCombatSpawner] NetVampire prefab is not registered as a NetworkPrefab.",
+                    this);
+                return false;
+            }
+
+            return true;
+        }
+
+        private static bool IsFinite(Vector3 value)
+        {
+            return IsFinite(value.x) && IsFinite(value.y) && IsFinite(value.z);
+        }
+
+        private static bool IsFinite(float value)
+        {
+            return !float.IsNaN(value) && !float.IsInfinity(value);
         }
 
         public bool TryGetDefinition(string bossId, out BossDefinition definition)
