@@ -195,6 +195,20 @@ namespace Civilization.Player
         }
 
         /// <summary>
+        /// Forces a flying Dragon into the same depleted forced glide used when energy runs out.
+        /// </summary>
+        public bool TryForceGlide()
+        {
+            if (Phase != DragonFlightPhase.Flying)
+            {
+                return false;
+            }
+
+            EnterDepletedState();
+            return Phase == DragonFlightPhase.ForcedGlide;
+        }
+
+        /// <summary>
         /// Ends powered flight or forced glide when the Dragon reaches safe ground.
         /// </summary>
         public bool TryLand()

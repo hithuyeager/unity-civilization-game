@@ -240,6 +240,7 @@ namespace Civilization.Net
         private readonly HashSet<NetWildMonster> _dragonFireTargets = new HashSet<NetWildMonster>();
         private readonly Collider[] _dragonFireOverlapHits = new Collider[DragonFireOverlapBufferSize];
         private bool _isTeleportCasting;
+        private bool _dragonDowned;
         private float _teleportCastEndTime;
         private Vector3 _teleportCastAnchor;
 
@@ -373,6 +374,7 @@ namespace Civilization.Net
             _dragonEnergy.Value = _dragonSession.Energy;
             _dragonCalledPosition.Value = default;
             _dragonPhase.Value = (int)DragonFlightPhase.Stored;
+            _dragonDowned = false;
             DestroyDragonVisual();
             RefreshDragonOwnerState();
         }
@@ -981,6 +983,16 @@ namespace Civilization.Net
                 return false;
             }
 
+            if (_dragonDowned)
+            {
+                _dragonSession.TryDismount();
+                _dragonDowned = false;
+                ServerMovePlayerToPosition(safePosition);
+                ServerCleanupDragonPreserveTimers();
+                ShowCaptureMessageRpc("Dragon is down - stored for recovery");
+                return true;
+            }
+
             _dragonCalledPosition.Value = safePosition;
             ServerMovePlayerToPosition(safePosition);
             ServerSetDragonPhase(DragonFlightPhase.MountedGrounded);
@@ -1361,6 +1373,11 @@ namespace Civilization.Net
             }
 
             _dragonSession.Tick(Time.deltaTime);
+            if (_dragonDowned && _dragonSession.Phase == DragonFlightPhase.Flying)
+            {
+                _dragonSession.TryForceGlide();
+            }
+
             SyncDragonEnergyFromSession();
             TickDragonHealth(Time.deltaTime);
             ServerSetDragonPhase(_dragonSession.Phase);
@@ -1448,6 +1465,7 @@ namespace Civilization.Net
             }
 
             _dragonSession?.ReturnToStored();
+            _dragonDowned = false;
             SyncDragonEnergyFromSession();
             DestroyDragonFireVisual();
             _dragonCalledPosition.Value = default;
@@ -2575,7 +2593,14 @@ namespace Civilization.Net
 
             CancelTeleportCast();
             if (_dragonSession != null &&
-                _dragonSession.Phase == DragonFlightPhase.MountedGrounded &&
+                _dragonSession.Phase == DragonFlightPhase.ForcedGlide)
+            {
+                return;
+            }
+
+            if (_dragonSession != null &&
+                (_dragonSession.Phase == DragonFlightPhase.MountedGrounded ||
+                 _dragonSession.Phase == DragonFlightPhase.Flying) &&
                 _dragonHp.Value > 0f)
             {
                 ApplyDragonDamage(amount);
@@ -2597,7 +2622,8 @@ namespace Civilization.Net
                 return;
             }
 
-            if (_dragonHp.Value <= 0f)
+            if (_dragonHp.Value <= 0f ||
+                _dragonSession.Phase == DragonFlightPhase.ForcedGlide)
             {
                 return;
             }
@@ -2617,6 +2643,18 @@ namespace Civilization.Net
             }
 
             _dragonHp.Value = 0f;
+            if (_dragonSession.Phase == DragonFlightPhase.Flying)
+            {
+                if (!_dragonDowned && _dragonSession.TryForceGlide())
+                {
+                    _dragonDowned = true;
+                    SyncDragonEnergyFromSession();
+                    ServerSetDragonPhase(_dragonSession.Phase);
+                    ShowCaptureMessageRpc("Dragon is down - gliding to land");
+                    return;
+                }
+            }
+
             bool dismounted = false;
             if (_dragonSession.Phase == DragonFlightPhase.MountedGrounded)
             {
