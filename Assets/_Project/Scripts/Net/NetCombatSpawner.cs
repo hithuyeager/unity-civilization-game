@@ -302,6 +302,58 @@ namespace Civilization.Net
             }
         }
 
+        public bool TryGetDefinition(string bossId, out BossDefinition definition)
+        {
+            definition = null;
+            if (string.IsNullOrWhiteSpace(bossId) || bossDefinitions == null)
+            {
+                return false;
+            }
+
+            string trimmedId = bossId.Trim();
+            for (int i = 0; i < bossDefinitions.Length; i++)
+            {
+                BossDefinition candidate = bossDefinitions[i];
+                if (candidate != null &&
+                    string.Equals(candidate.Id, trimmedId, StringComparison.Ordinal))
+                {
+                    definition = candidate;
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        public NetWildMonster ServerSpawnGateBoss(string bossId, Vector3 position)
+        {
+            if (!IsServer || !IsSpawned ||
+                !TryGetDefinition(bossId, out BossDefinition definition))
+            {
+                return null;
+            }
+
+            if (!TryValidateBossPrefab(out string error))
+            {
+                Debug.LogError(error, this);
+                return null;
+            }
+
+            GameObject bossObject = Instantiate(netBossPrefab, position, Quaternion.identity);
+            bossObject.name = $"{GetBossDisplayName(definition)} Gate Display";
+            NetworkObject networkObject = bossObject.GetComponent<NetworkObject>();
+            NetWildMonster boss = bossObject.GetComponent<NetWildMonster>();
+            if (networkObject == null || boss == null)
+            {
+                Destroy(bossObject);
+                return null;
+            }
+
+            boss.ConfigureGateBoss(definition);
+            networkObject.Spawn();
+            return boss;
+        }
+
         private void PruneTestSpawns()
         {
             for (int i = _testSpawns.Count - 1; i >= 0; i--)

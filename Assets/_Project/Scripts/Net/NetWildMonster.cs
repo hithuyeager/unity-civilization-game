@@ -79,7 +79,31 @@ namespace Civilization.Net
                 NetworkVariableReadPermission.Everyone,
                 NetworkVariableWritePermission.Server);
 
+        private readonly NetworkVariable<bool> _isGateDisplay = new NetworkVariable<bool>(
+            false,
+            NetworkVariableReadPermission.Everyone,
+            NetworkVariableWritePermission.Server);
+
+        private readonly NetworkVariable<Vector3> _gateDisplayPosition =
+            new NetworkVariable<Vector3>(
+                default,
+                NetworkVariableReadPermission.Everyone,
+                NetworkVariableWritePermission.Server);
+
+        private readonly NetworkVariable<Quaternion> _gateDisplayRotation =
+            new NetworkVariable<Quaternion>(
+                Quaternion.identity,
+                NetworkVariableReadPermission.Everyone,
+                NetworkVariableWritePermission.Server);
+
+        private readonly NetworkVariable<Vector3> _gateDisplayScale =
+            new NetworkVariable<Vector3>(
+                Vector3.one,
+                NetworkVariableReadPermission.Everyone,
+                NetworkVariableWritePermission.Server);
+
         private bool _configuredIsBoss;
+        private bool _configuredGateDisplay;
         private BossDefinition _configuredBoss;
         private string _configuredBossId = string.Empty;
         private string _configuredBossDisplayName = string.Empty;
@@ -137,6 +161,7 @@ namespace Civilization.Net
             ? _configuredBossDisplayName
             : _bossDisplayName.Value.ToString();
         public BossDefinition BossDefinition => _configuredBoss;
+        public bool IsGateDisplay => _isGateDisplay.Value || _configuredGateDisplay;
 
         public event System.Action<NetWildMonster> Lost;
         public event System.Action<NetWildMonster> Defeated;
@@ -346,6 +371,117 @@ namespace Civilization.Net
         }
 
         /// <summary>
+        /// Server-only configuration for a passive captured boss displayed at a gate.
+        /// </summary>
+        public void ConfigureGateBoss(BossDefinition definition)
+        {
+            ConfigureBoss(definition);
+            _configuredGateDisplay = true;
+            DisableGateDisplayColliders();
+        }
+
+        /// <summary>
+        /// Server-only gate display pose; replicated to every client and late joiner.
+        /// </summary>
+        public void ServerSetGatePose(Vector3 position, Quaternion rotation, float scale)
+        {
+            if (!IsServer || !IsGateDisplay)
+            {
+                return;
+            }
+
+            _gateDisplayPosition.Value = position;
+            _gateDisplayRotation.Value = rotation;
+            _gateDisplayScale.Value = Vector3.one * Mathf.Max(0.0001f, scale);
+            ApplyGatePose();
+        }
+
+        /// <summary>
+        /// Returns the visual bounds in this gate display's local space.
+        /// </summary>
+        public bool TryGetGateLocalBounds(out Bounds localBounds)
+        {
+            localBounds = default;
+            Renderer[] renderers = GetComponentsInChildren<Renderer>(false);
+            Matrix4x4 worldToLocal = transform.worldToLocalMatrix;
+            bool hasBounds = false;
+            for (int i = 0; i < renderers.Length; i++)
+            {
+                Renderer renderer = renderers[i];
+                if (renderer == null ||
+                    !renderer.enabled ||
+                    !renderer.gameObject.activeInHierarchy)
+                {
+                    continue;
+                }
+
+                if (!GateAssignmentRules.TryTransformBounds(
+                        worldToLocal,
+                        renderer.bounds,
+                        out Bounds rendererBounds))
+                {
+                    continue;
+                }
+
+                if (!hasBounds)
+                {
+                    localBounds = rendererBounds;
+                    hasBounds = true;
+                }
+                else
+                {
+                    localBounds.Encapsulate(rendererBounds);
+                }
+            }
+
+            return hasBounds;
+        }
+
+        private void ApplyGatePose()
+        {
+            if (!IsGateDisplay)
+            {
+                return;
+            }
+
+            transform.SetPositionAndRotation(
+                _gateDisplayPosition.Value,
+                _gateDisplayRotation.Value);
+            transform.localScale = _gateDisplayScale.Value;
+        }
+
+        private void HandleGatePoseChanged(Vector3 previous, Vector3 current)
+        {
+            ApplyGatePose();
+        }
+
+        private void HandleGateRotationChanged(Quaternion previous, Quaternion current)
+        {
+            ApplyGatePose();
+        }
+
+        private void HandleGateDisplayChanged(bool previous, bool current)
+        {
+            if (current)
+            {
+                DisableGateDisplayColliders();
+                ApplyGatePose();
+            }
+        }
+
+        private void DisableGateDisplayColliders()
+        {
+            Collider[] colliders = GetComponentsInChildren<Collider>(true);
+            for (int i = 0; i < colliders.Length; i++)
+            {
+                if (colliders[i] != null)
+                {
+                    colliders[i].enabled = false;
+                }
+            }
+        }
+
+        /// <summary>
         /// Server-only configuration that confines this monster to unowned Forest traversal and walls.
         /// </summary>
         public void ConfigureHorseHabitat(HexGridManager gridManager, NetLandManager landManager)
@@ -361,10 +497,22 @@ namespace Civilization.Net
             _species.OnValueChanged += HandleSpeciesChanged;
             _hp.OnValueChanged += HandleHpChanged;
             _isBoss.OnValueChanged += HandleBossChanged;
+            _isGateDisplay.OnValueChanged += HandleGateDisplayChanged;
+            _gateDisplayPosition.OnValueChanged += HandleGatePoseChanged;
+            _gateDisplayRotation.OnValueChanged += HandleGateRotationChanged;
+            _gateDisplayScale.OnValueChanged += HandleGatePoseChanged;
 
             if (IsServer)
             {
                 _isBoss.Value = _configuredIsBoss;
+                if (_configuredGateDisplay)
+                {
+                    _gateDisplayPosition.Value = transform.position;
+                    _gateDisplayRotation.Value = transform.rotation;
+                    _gateDisplayScale.Value = transform.localScale;
+                }
+
+                _isGateDisplay.Value = _configuredGateDisplay;
                 if (_configuredIsBoss)
                 {
                     _bossId.Value = new FixedString64Bytes(_configuredBossId ?? string.Empty);
@@ -397,6 +545,11 @@ namespace Civilization.Net
             }
 
             ApplyPresentation();
+            if (IsGateDisplay)
+            {
+                DisableGateDisplayColliders();
+                ApplyGatePose();
+            }
         }
 
         public override void OnNetworkDespawn()
@@ -404,6 +557,10 @@ namespace Civilization.Net
             _species.OnValueChanged -= HandleSpeciesChanged;
             _hp.OnValueChanged -= HandleHpChanged;
             _isBoss.OnValueChanged -= HandleBossChanged;
+            _isGateDisplay.OnValueChanged -= HandleGateDisplayChanged;
+            _gateDisplayPosition.OnValueChanged -= HandleGatePoseChanged;
+            _gateDisplayRotation.OnValueChanged -= HandleGateRotationChanged;
+            _gateDisplayScale.OnValueChanged -= HandleGatePoseChanged;
             UnsubscribeLandEvents();
         }
 
@@ -430,6 +587,11 @@ namespace Civilization.Net
             }
 
             float deltaTime = Time.deltaTime;
+            if (IsGateDisplay)
+            {
+                return;
+            }
+
             if (IsBoss)
             {
                 UpdateBossCombat(deltaTime);
@@ -499,7 +661,7 @@ namespace Civilization.Net
         /// </summary>
         public void TakeDamage(float amount, ulong killerClientId)
         {
-            if (!IsServer || !IsSpawned || _isDead || amount <= 0f ||
+            if (!IsServer || !IsSpawned || _isDead || IsGateDisplay || amount <= 0f ||
                 float.IsNaN(amount) || float.IsInfinity(amount))
             {
                 return;
@@ -1406,7 +1568,7 @@ namespace Civilization.Net
 
         private void OnGUI()
         {
-            if (!IsSpawned)
+            if (!IsSpawned || IsGateDisplay)
             {
                 return;
             }

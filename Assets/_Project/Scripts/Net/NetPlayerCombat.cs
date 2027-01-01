@@ -35,6 +35,12 @@ namespace Civilization.Net
         private const float ClanMessageSeconds = 4f;
         private const float ActionMessageSeconds = 4f;
         private const float GateInteractionRange = 5f;
+        private const float GateGuardClearance = 0.45f;
+        private const float GateBossMaxHeight = 2.4f;
+        private const float GateBossMaxWidth = 2.4f;
+        private const float GateBossMaxDepth = 2.4f;
+        private const float GateBossMinimumScale = 0.15f;
+        private const float GateBossClearance = 0.25f;
 #if UNITY_EDITOR || DEVELOPMENT_BUILD
         private const int TestSpawnDog = 1;
         private const int TestSpawnBird = 2;
@@ -62,7 +68,7 @@ namespace Civilization.Net
             "L - Buy standing hex",
             "R - Repair nearest wall",
             "U - Upgrade clan",
-            "P - Gate guard assignments",
+            "P - Gate assignments",
 #if UNITY_EDITOR || DEVELOPMENT_BUILD
             "F1 - Test spawn Dog (host)",
             "F2 - Test spawn Bird (host)",
@@ -89,6 +95,12 @@ namespace Civilization.Net
                 NetworkVariableReadPermission.Everyone,
                 NetworkVariableWritePermission.Server);
 
+        private readonly NetworkVariable<FixedString64Bytes> _gateBossId =
+            new NetworkVariable<FixedString64Bytes>(
+                default,
+                NetworkVariableReadPermission.Everyone,
+                NetworkVariableWritePermission.Server);
+
         private string _captureMessage;
         private float _captureMessageUntil;
         private string _clanMessage;
@@ -102,6 +114,10 @@ namespace Civilization.Net
         private SimpleFollowCamera _blockedGateCamera;
         private NetLandManager _gateLandManager;
         private HexGridManager _gateGridManager;
+        private NetWildMonster _gateBossDisplay;
+        private bool _hasRememberedGateBossFrame;
+        private GateFrame _rememberedGateBossFrame;
+        private readonly Collider[] _gateObstacleResults = new Collider[128];
         private GUIStyle _helpMessageStyle;
 
         private readonly NetworkVariable<float> _health = new NetworkVariable<float>(
@@ -225,11 +241,19 @@ namespace Civilization.Net
             _capturedSpecies.Clear();
             _capturedBossIds.Clear();
             _capturedBossNames.Clear();
+            _gateBossId.Value = default;
+            DestroyGateBossDisplay();
+            _hasRememberedGateBossFrame = false;
             _isMounted.Value = false;
         }
 
         public override void OnNetworkDespawn()
         {
+            if (IsServer)
+            {
+                DestroyGateBossDisplay();
+            }
+
             CloseGatePanel();
             _gateLandManager = null;
             _gateGridManager = null;
@@ -317,6 +341,7 @@ namespace Civilization.Net
             if (IsSpawned && IsServer)
             {
                 UpdateTeleportCast();
+                UpdateGateBoss();
             }
 
             if (!IsSpawned || !IsOwner)
@@ -571,7 +596,8 @@ namespace Civilization.Net
             for (int i = 0; i < monsters.Length; i++)
             {
                 NetWildMonster monster = monsters[i];
-                if (monster == null || !monster.IsSpawned || !monster.IsAlive)
+                if (monster == null || !monster.IsSpawned || !monster.IsAlive ||
+                    monster.IsGateDisplay)
                 {
                     continue;
                 }
@@ -1104,6 +1130,379 @@ namespace Civilization.Net
             target.ServerTryAssignGuard(freeSlot);
         }
 
+        [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
+        private void RequestSetGateBossRpc(FixedString64Bytes bossIdBytes, bool assign)
+        {
+            if (!IsServer || !IsSpawned || !IsAlive)
+            {
+                return;
+            }
+
+            if (!TryGetOwnGateFrame(out GateFrame frame) ||
+                !GateAssignmentRules.IsNearGate(transform.position, frame, GateInteractionRange))
+            {
+                return;
+            }
+
+            string bossId = (bossIdBytes.ToString() ?? string.Empty).Trim();
+            if (string.IsNullOrEmpty(bossId))
+            {
+                return;
+            }
+
+            if (!assign)
+            {
+                if (!string.Equals(
+                        _gateBossId.Value.ToString() ?? string.Empty,
+                        bossId,
+                        System.StringComparison.Ordinal))
+                {
+                    return;
+                }
+
+                _gateBossId.Value = default;
+                DestroyGateBossDisplay();
+                _hasRememberedGateBossFrame = false;
+                return;
+            }
+
+            if (!HasCapturedBoss(bossId))
+            {
+                return;
+            }
+
+            NetCombatSpawner spawner = FindAnyObjectByType<NetCombatSpawner>();
+            if (spawner == null ||
+                !spawner.TryGetDefinition(bossId, out _))
+            {
+                return;
+            }
+
+            string currentBossId = _gateBossId.Value.ToString() ?? string.Empty;
+            if (!string.IsNullOrEmpty(currentBossId) &&
+                !string.Equals(currentBossId, bossId, System.StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            if (string.IsNullOrEmpty(currentBossId))
+            {
+                _gateBossId.Value = new FixedString64Bytes(bossId);
+            }
+
+            if (_gateBossDisplay == null &&
+                !TrySpawnGateBossDisplay(bossId, frame.Midpoint))
+            {
+                _gateBossId.Value = default;
+                return;
+            }
+
+            LayoutGateBossDisplay(frame);
+            _rememberedGateBossFrame = frame;
+            _hasRememberedGateBossFrame = true;
+        }
+
+        private void UpdateGateBoss()
+        {
+            if (!IsServer || !IsSpawned)
+            {
+                return;
+            }
+
+            string assignedBossId = _gateBossId.Value.ToString() ?? string.Empty;
+            if (string.IsNullOrEmpty(assignedBossId))
+            {
+                if (_gateBossDisplay != null)
+                {
+                    DestroyGateBossDisplay();
+                }
+
+                _hasRememberedGateBossFrame = false;
+                return;
+            }
+
+            if (_gateBossDisplay == null &&
+                !TrySpawnGateBossDisplay(assignedBossId, transform.position))
+            {
+                return;
+            }
+
+            if (!TryGetOwnGateFrame(out GateFrame frame))
+            {
+                return;
+            }
+
+            if (!_hasRememberedGateBossFrame ||
+                GateAssignmentRules.HasFrameChanged(
+                    _hasRememberedGateBossFrame,
+                    _rememberedGateBossFrame,
+                    frame))
+            {
+                LayoutGateBossDisplay(frame);
+                _rememberedGateBossFrame = frame;
+                _hasRememberedGateBossFrame = true;
+            }
+        }
+
+        private bool TrySpawnGateBossDisplay(string bossId, Vector3 position)
+        {
+            NetCombatSpawner spawner = FindAnyObjectByType<NetCombatSpawner>();
+            if (spawner == null)
+            {
+                return false;
+            }
+
+            NetWildMonster display = spawner.ServerSpawnGateBoss(bossId, position);
+            if (display == null)
+            {
+                return false;
+            }
+
+            _gateBossDisplay = display;
+            return true;
+        }
+
+        private void DestroyGateBossDisplay()
+        {
+            if (_gateBossDisplay == null)
+            {
+                _gateBossDisplay = null;
+                return;
+            }
+
+            NetworkObject networkObject = _gateBossDisplay.NetworkObject;
+            if (networkObject != null && networkObject.IsSpawned)
+            {
+                networkObject.Despawn(true);
+            }
+            else if (_gateBossDisplay != null)
+            {
+                Destroy(_gateBossDisplay.gameObject);
+            }
+
+            _gateBossDisplay = null;
+        }
+
+        private void LayoutGateBossDisplay(GateFrame frame)
+        {
+            if (_gateBossDisplay == null)
+            {
+                return;
+            }
+
+            if (!TryGetGateInnerHex(out HexCoord innerHex) ||
+                !_gateBossDisplay.TryGetGateLocalBounds(out Bounds localBounds) ||
+                !GateAssignmentRules.TryCalculateBossDesiredScale(
+                    localBounds,
+                    GateBossMaxHeight,
+                    GateBossMaxWidth,
+                    GateBossMaxDepth,
+                    out float desiredScale))
+            {
+                return;
+            }
+
+            Quaternion outwardRotation = Quaternion.LookRotation(frame.Outward, Vector3.up);
+            float corridorHalfWidth = frame.ClearWidth * 0.5f + GateGuardClearance;
+            float minimumScale = GateAssignmentRules.CalculateMinimumBossScale(
+                desiredScale,
+                GateBossMinimumScale);
+            for (int scaleStep = 0; scaleStep < GateAssignmentRules.BossScaleStepCount; scaleStep++)
+            {
+                float scale = GateAssignmentRules.CalculateBossScaleStep(
+                    desiredScale,
+                    minimumScale,
+                    scaleStep);
+                if (!TryCalculateGateBossBounds(
+                        localBounds,
+                        Vector3.zero,
+                        outwardRotation,
+                        scale,
+                        out Bounds originBounds))
+                {
+                    continue;
+                }
+
+                for (int depthIndex = 0; depthIndex < GateAssignmentRules.ExtraOffsetCount; depthIndex++)
+                {
+                    for (int lateralIndex = 0; lateralIndex < GateAssignmentRules.ExtraOffsetCount; lateralIndex++)
+                    {
+                        for (int sideIndex = 0; sideIndex < 2; sideIndex++)
+                        {
+                            if (!GateAssignmentRules.TryCalculateBossPlacementPosition(
+                                    frame,
+                                    originBounds,
+                                    corridorHalfWidth,
+                                    GateBossClearance,
+                                    depthIndex,
+                                    lateralIndex,
+                                    sideIndex,
+                                    out Vector3 position))
+                            {
+                                continue;
+                            }
+
+                            if (!TryCalculateGateBossBounds(
+                                    localBounds,
+                                    position,
+                                    outwardRotation,
+                                    scale,
+                                    out Bounds candidateBounds))
+                            {
+                                continue;
+                            }
+
+                            position = GateAssignmentRules.AlignBossToGateGround(
+                                position,
+                                frame.Midpoint.y,
+                                candidateBounds.min.y);
+                            if (!TryCalculateGateBossBounds(
+                                    localBounds,
+                                    position,
+                                    outwardRotation,
+                                    scale,
+                                    out candidateBounds))
+                            {
+                                continue;
+                            }
+
+                            if (!IsGateBossPlacementValid(candidateBounds, frame, corridorHalfWidth, innerHex))
+                            {
+                                continue;
+                            }
+
+                            _gateBossDisplay.ServerSetGatePose(position, outwardRotation, scale);
+                            return;
+                        }
+                    }
+                }
+
+                if (Mathf.Approximately(scale, minimumScale))
+                {
+                    break;
+                }
+            }
+        }
+
+        private static bool TryCalculateGateBossBounds(
+            Bounds localBounds,
+            Vector3 position,
+            Quaternion rotation,
+            float scale,
+            out Bounds bounds)
+        {
+            Matrix4x4 matrix = Matrix4x4.TRS(position, rotation, Vector3.one * scale);
+            return GateAssignmentRules.TryTransformBounds(matrix, localBounds, out bounds);
+        }
+
+        private bool IsGateBossPlacementValid(
+            Bounds bounds,
+            GateFrame frame,
+            float corridorHalfWidth,
+            HexCoord innerHex)
+        {
+            return GateAssignmentRules.KeepsPassageClear(bounds, frame, corridorHalfWidth) &&
+                   IsGateBossInsideHex(bounds, innerHex) &&
+                   !OverlapsGateBossObstacle(bounds);
+        }
+
+        private bool IsGateBossInsideHex(Bounds bounds, HexCoord innerHex)
+        {
+            if (_gateGridManager == null)
+            {
+                return false;
+            }
+
+            for (int xIndex = 0; xIndex < 2; xIndex++)
+            {
+                float x = xIndex == 0 ? bounds.min.x : bounds.max.x;
+                for (int zIndex = 0; zIndex < 2; zIndex++)
+                {
+                    float z = zIndex == 0 ? bounds.min.z : bounds.max.z;
+                    if (!_gateGridManager.WorldToHex(new Vector3(x, bounds.center.y, z)).Equals(innerHex))
+                    {
+                        return false;
+                    }
+                }
+            }
+
+            return _gateGridManager.WorldToHex(bounds.center).Equals(innerHex);
+        }
+
+        private bool OverlapsGateBossObstacle(Bounds bounds)
+        {
+            Vector3 halfExtents = bounds.extents + Vector3.one * 0.05f;
+            int hitCount = Physics.OverlapBoxNonAlloc(
+                bounds.center,
+                halfExtents,
+                _gateObstacleResults,
+                Quaternion.identity,
+                ~0,
+                QueryTriggerInteraction.Collide);
+            for (int i = 0; i < hitCount; i++)
+            {
+                Collider collider = _gateObstacleResults[i];
+                if (collider == null)
+                {
+                    continue;
+                }
+
+                if (_gateBossDisplay != null &&
+                    (collider.transform == _gateBossDisplay.transform ||
+                     collider.transform.IsChildOf(_gateBossDisplay.transform)))
+                {
+                    continue;
+                }
+
+                if (collider.GetComponentInParent<ResourceNode>() != null ||
+                    IsGateBossBuildingCollider(collider))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static bool IsGateBossBuildingCollider(Collider collider)
+        {
+            Transform current = collider.transform;
+            while (current != null)
+            {
+                if (GateAssignmentRules.IsBuildingName(current.name))
+                {
+                    return true;
+                }
+
+                current = current.parent;
+            }
+
+            return false;
+        }
+
+        private bool TryGetGateInnerHex(out HexCoord innerHex)
+        {
+            if (_gateLandManager == null)
+            {
+                _gateLandManager = FindAnyObjectByType<NetLandManager>();
+            }
+
+            if (_gateGridManager == null)
+            {
+                _gateGridManager = FindAnyObjectByType<HexGridManager>();
+            }
+
+            if (_gateLandManager != null &&
+                _gateLandManager.TryGetGateKey(OwnerClientId, out WallEdgeKey gateKey))
+            {
+                innerHex = gateKey.Hex;
+                return true;
+            }
+
+            innerHex = default;
+            return false;
+        }
+
         /// <summary>
         /// Server-only damage entry point used by wild monsters and player melee.
         /// </summary>
@@ -1167,7 +1566,8 @@ namespace Civilization.Net
             for (int i = 0; i < monsters.Length; i++)
             {
                 NetWildMonster monster = monsters[i];
-                if (monster == null || !monster.IsSpawned || !monster.IsAlive || !monster.IsBoss)
+                if (monster == null || !monster.IsSpawned || !monster.IsAlive ||
+                    !monster.IsBoss || monster.IsGateDisplay)
                 {
                     continue;
                 }
@@ -1815,10 +2215,29 @@ namespace Civilization.Net
                 }
             }
 
+            List<string> bossIds = new List<string>();
+            List<string> bossNames = new List<string>();
+            for (int i = 0; i < _capturedBossIds.Count; i++)
+            {
+                string bossId = _capturedBossIds[i].ToString();
+                if (string.IsNullOrWhiteSpace(bossId))
+                {
+                    continue;
+                }
+
+                bossIds.Add(bossId);
+                string bossName = i < _capturedBossNames.Count
+                    ? _capturedBossNames[i].ToString()
+                    : string.Empty;
+                bossNames.Add(string.IsNullOrWhiteSpace(bossName) ? bossId : bossName);
+            }
+
             const float width = 380f;
-            float height = 100f + Mathf.Max(1, males.Count) * 28f;
+            float height = 106f +
+                           Mathf.Max(1, males.Count) * 28f +
+                           Mathf.Max(1, bossIds.Count) * 28f;
             Rect panel = new Rect(Screen.width * 0.5f - width * 0.5f, 96f, width, height);
-            GUI.Box(panel, "Gate Guards (P to close)");
+            GUI.Box(panel, "Gate Assignments (P to close)");
 
             float labelX = panel.x + 16f;
             float buttonX = panel.x + width - 122f;
@@ -1832,32 +2251,79 @@ namespace Civilization.Net
             if (males.Count == 0)
             {
                 GUI.Label(new Rect(labelX, rowY, rowWidth, 24f), "No male NPCs");
+                rowY += 28f;
+            }
+            else
+            {
+                for (int i = 0; i < males.Count; i++)
+                {
+                    NetNpc male = males[i];
+                    string displayName = male.DisplayName.Value.ToString();
+                    if (string.IsNullOrEmpty(displayName))
+                    {
+                        displayName = $"Male NPC {male.NpcId.Value}";
+                    }
+
+                    bool assigned = male.GuardAssigned.Value;
+                    GUI.Label(new Rect(labelX, rowY, buttonX - labelX - 8f, 24f), displayName);
+                    if (assigned)
+                    {
+                        if (GUI.Button(new Rect(buttonX, rowY, 106f, 24f), "Remove"))
+                        {
+                            RequestSetGuardRpc(male.NetworkObjectId, false);
+                        }
+                    }
+                    else if (assignedCount < GateAssignmentRules.MaxGuardCount)
+                    {
+                        if (GUI.Button(new Rect(buttonX, rowY, 106f, 24f), "Assign"))
+                        {
+                            RequestSetGuardRpc(male.NetworkObjectId, true);
+                        }
+                    }
+                    else
+                    {
+                        GUI.enabled = false;
+                        GUI.Button(new Rect(buttonX, rowY, 106f, 24f), "Full");
+                        GUI.enabled = true;
+                    }
+
+                    rowY += 28f;
+                }
+            }
+
+            rowY += 6f;
+            string assignedBossId = _gateBossId.Value.ToString() ?? string.Empty;
+            GUI.Label(
+                new Rect(labelX, rowY, rowWidth, 24f),
+                $"Gate Boss: {(string.IsNullOrEmpty(assignedBossId) ? "None" : "Assigned")} (max 1)");
+            rowY += 26f;
+
+            if (bossIds.Count == 0)
+            {
+                GUI.Label(new Rect(labelX, rowY, rowWidth, 24f), "No captured bosses");
                 return;
             }
 
-            for (int i = 0; i < males.Count; i++)
+            for (int i = 0; i < bossIds.Count; i++)
             {
-                NetNpc male = males[i];
-                string displayName = male.DisplayName.Value.ToString();
-                if (string.IsNullOrEmpty(displayName))
-                {
-                    displayName = $"Male NPC {male.NpcId.Value}";
-                }
-
-                bool assigned = male.GuardAssigned.Value;
-                GUI.Label(new Rect(labelX, rowY, buttonX - labelX - 8f, 24f), displayName);
+                string bossId = bossIds[i];
+                bool assigned = string.Equals(
+                    assignedBossId,
+                    bossId,
+                    System.StringComparison.Ordinal);
+                GUI.Label(new Rect(labelX, rowY, buttonX - labelX - 8f, 24f), bossNames[i]);
                 if (assigned)
                 {
                     if (GUI.Button(new Rect(buttonX, rowY, 106f, 24f), "Remove"))
                     {
-                        RequestSetGuardRpc(male.NetworkObjectId, false);
+                        RequestSetGateBossRpc(new FixedString64Bytes(bossId), false);
                     }
                 }
-                else if (assignedCount < GateAssignmentRules.MaxGuardCount)
+                else if (string.IsNullOrEmpty(assignedBossId))
                 {
                     if (GUI.Button(new Rect(buttonX, rowY, 106f, 24f), "Assign"))
                     {
-                        RequestSetGuardRpc(male.NetworkObjectId, true);
+                        RequestSetGateBossRpc(new FixedString64Bytes(bossId), true);
                     }
                 }
                 else
