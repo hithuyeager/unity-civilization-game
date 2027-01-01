@@ -41,6 +41,12 @@ namespace Civilization.Net
         public const float DogChaseSpeedMultiplier = 1.8f;
         public const float DogAttackCooldownSeconds = 0.6f;
 
+        public const float BossAttackRange = 6f;
+        public const float BossAttackInterval = 2.5f;
+        public const float BossSpawnHeight = 2.5f;
+        public const float BossDamage = 25f;
+        public const float BossInteractionRange = 6f;
+
         public const string DefaultDropItemId = ItemIds.Berries;
         public const int DefaultDropAmount = 1;
 

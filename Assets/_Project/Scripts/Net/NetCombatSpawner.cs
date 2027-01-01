@@ -49,9 +49,19 @@ namespace Civilization.Net
         [SerializeField, Min(0)] private int horseCount = 3;
         [SerializeField, Min(0f)] private float horseRespawnDelaySeconds = 60f;
 
+        [Header("Bosses")]
+        [SerializeField] private GameObject netBossPrefab;
+        [SerializeField] private BossDefinition[] bossDefinitions = Array.Empty<BossDefinition>();
+
         private readonly List<float> _pendingHorseRespawns = new List<float>();
         private readonly List<NetWildMonster.WallSegment2D> _spawnWallSegments =
             new List<NetWildMonster.WallSegment2D>();
+        private readonly Dictionary<string, NetWildMonster> _activeBosses =
+            new Dictionary<string, NetWildMonster>(StringComparer.Ordinal);
+        private readonly Dictionary<string, HexCoord> _activeBossSites =
+            new Dictionary<string, HexCoord>(StringComparer.Ordinal);
+        private readonly List<PendingBossRespawn> _pendingBossRespawns =
+            new List<PendingBossRespawn>();
         private HexGridManager _gridManager;
         private NetLandManager _landManager;
         private Bounds _planeBounds;
@@ -61,6 +71,13 @@ namespace Civilization.Net
         private float _minZ;
         private float _maxZ;
         private bool _waitingForForestLogged;
+
+        private sealed class PendingBossRespawn
+        {
+            public string BossId;
+            public BossDefinition Definition;
+            public float RemainingSeconds;
+        }
 
         private readonly struct ResolvedMonster
         {
@@ -108,11 +125,23 @@ namespace Civilization.Net
             }
 
             UpdateHorseRespawns();
+            UpdateBossRespawns();
         }
 
         public override void OnNetworkDespawn()
         {
             _pendingHorseRespawns.Clear();
+            _pendingBossRespawns.Clear();
+            foreach (KeyValuePair<string, NetWildMonster> entry in _activeBosses)
+            {
+                if (entry.Value != null)
+                {
+                    entry.Value.Defeated -= HandleBossDefeated;
+                }
+            }
+
+            _activeBosses.Clear();
+            _activeBossSites.Clear();
         }
 
         public override void OnNetworkSpawn()
@@ -122,10 +151,51 @@ namespace Civilization.Net
                 return;
             }
 
+            NetworkManager manager = NetworkManager.Singleton;
+            if (manager == null || !manager.IsListening || !manager.IsServer || manager.ShutdownInProgress)
+            {
+                return;
+            }
+
+            _gridManager = FindAnyObjectByType<HexGridManager>();
+            _landManager = FindAnyObjectByType<NetLandManager>();
+
+            if (TryValidateWildMonsterPrefab(manager) &&
+                TryCachePlaneBounds(out Bounds planeBounds, out float minX, out float maxX,
+                    out float minZ, out float maxZ))
+            {
+                _planeBounds = planeBounds;
+                _hasPlaneBounds = true;
+                _minX = minX;
+                _maxX = maxX;
+                _minZ = minZ;
+                _maxZ = maxZ;
+
+                SpawnInitialWildMonsters(planeBounds, minX, maxX, minZ, maxZ);
+
+                if (_gridManager == null)
+                {
+                    Debug.LogError("[NetCombatSpawner] Requires a HexGridManager to spawn horses in Forest.", this);
+                }
+                else
+                {
+                    int initialHorses = ResolveHorsePopulationCount();
+                    for (int i = 0; i < initialHorses; i++)
+                    {
+                        _pendingHorseRespawns.Add(Time.time);
+                    }
+                }
+            }
+
+            SpawnInitialBosses();
+        }
+
+        private bool TryValidateWildMonsterPrefab(NetworkManager manager)
+        {
             if (netWildMonsterPrefab == null)
             {
                 Debug.LogError("[NetCombatSpawner] NetWildMonster prefab is missing.", this);
-                return;
+                return false;
             }
 
             if (netWildMonsterPrefab.GetComponent<NetworkObject>() == null ||
@@ -134,13 +204,7 @@ namespace Civilization.Net
                 Debug.LogError(
                     "[NetCombatSpawner] NetWildMonster prefab requires NetworkObject and NetWildMonster.",
                     this);
-                return;
-            }
-
-            NetworkManager manager = NetworkManager.Singleton;
-            if (manager == null || !manager.IsListening || !manager.IsServer || manager.ShutdownInProgress)
-            {
-                return;
+                return false;
             }
 
             if (!manager.NetworkConfig.Prefabs.Contains(netWildMonsterPrefab))
@@ -148,22 +212,19 @@ namespace Civilization.Net
                 Debug.LogError(
                     "[NetCombatSpawner] NetWildMonster prefab is not registered as a NetworkPrefab.",
                     this);
-                return;
+                return false;
             }
 
-            if (!TryCachePlaneBounds(out Bounds planeBounds, out float minX, out float maxX,
-                    out float minZ, out float maxZ))
-            {
-                return;
-            }
+            return true;
+        }
 
-            _planeBounds = planeBounds;
-            _hasPlaneBounds = true;
-            _minX = minX;
-            _maxX = maxX;
-            _minZ = minZ;
-            _maxZ = maxZ;
-
+        private void SpawnInitialWildMonsters(
+            Bounds planeBounds,
+            float minX,
+            float maxX,
+            float minZ,
+            float maxZ)
+        {
             MonsterSpecies[] spawnableSpecies = BuildWildSpawnSpeciesTable();
             MonsterSpecies guaranteedFirstSpecies = spawnableSpecies[0];
             for (int i = 0; i < spawnableSpecies.Length; i++)
@@ -198,19 +259,288 @@ namespace Civilization.Net
                 spawnPosition.y = planeBounds.max.y + NetCombatRules.GetHeightOffset(species);
                 SpawnMonster(config, spawnPosition, planeBounds);
             }
+        }
 
-            _gridManager = FindAnyObjectByType<HexGridManager>();
-            if (_gridManager == null)
+        private void SpawnInitialBosses()
+        {
+            if (bossDefinitions == null || bossDefinitions.Length == 0)
             {
-                Debug.LogError("[NetCombatSpawner] Requires a HexGridManager to spawn horses in Forest.", this);
                 return;
             }
 
-            _landManager = FindAnyObjectByType<NetLandManager>();
-            int initialHorses = ResolveHorsePopulationCount();
-            for (int i = 0; i < initialHorses; i++)
+            if (!TryValidateBossPrefab(out string error))
             {
-                _pendingHorseRespawns.Add(Time.time);
+                Debug.LogError(error, this);
+                return;
+            }
+
+            var seenIds = new HashSet<string>(StringComparer.Ordinal);
+            for (int i = 0; i < bossDefinitions.Length; i++)
+            {
+                BossDefinition definition = bossDefinitions[i];
+                if (definition == null || string.IsNullOrWhiteSpace(definition.Id))
+                {
+                    Debug.LogError("[NetCombatSpawner] Boss entry has no valid BossDefinition.", this);
+                    continue;
+                }
+
+                string bossId = definition.Id.Trim();
+                if (!seenIds.Add(bossId))
+                {
+                    Debug.LogError($"[NetCombatSpawner] Duplicate boss definition ID '{bossId}'.", this);
+                    continue;
+                }
+
+                if (IsExcludedBoss(bossId))
+                {
+                    continue;
+                }
+
+                SpawnBoss(definition, true);
+            }
+        }
+
+        private bool TryValidateBossPrefab(out string error)
+        {
+            error = null;
+            if (netBossPrefab == null)
+            {
+                error = "[NetCombatSpawner] NetBoss prefab is missing.";
+                return false;
+            }
+
+            if (netBossPrefab.GetComponent<NetworkObject>() == null ||
+                netBossPrefab.GetComponent<NetWildMonster>() == null)
+            {
+                error = "[NetCombatSpawner] NetBoss prefab requires NetworkObject and NetWildMonster.";
+                return false;
+            }
+
+            NetworkManager manager = NetworkManager.Singleton;
+            if (manager == null ||
+                manager.NetworkConfig == null ||
+                !manager.NetworkConfig.Prefabs.Contains(netBossPrefab))
+            {
+                error = "[NetCombatSpawner] NetBoss prefab is not registered as a NetworkPrefab.";
+                return false;
+            }
+
+            return true;
+        }
+
+        private static bool IsExcludedBoss(string bossId)
+        {
+            return string.Equals(bossId, BossIds.Dragon, StringComparison.OrdinalIgnoreCase);
+        }
+
+        private NetWildMonster SpawnBoss(BossDefinition definition, bool logFailure)
+        {
+            if (definition == null || string.IsNullOrWhiteSpace(definition.Id))
+            {
+                return null;
+            }
+
+            string bossId = definition.Id.Trim();
+            if (IsExcludedBoss(bossId) || _activeBosses.ContainsKey(bossId))
+            {
+                return null;
+            }
+
+            if (_gridManager == null || !TryChooseBossSite(out HexCoord siteHex))
+            {
+                if (logFailure)
+                {
+                    Debug.LogError(
+                        $"[NetCombatSpawner] Could not find a spawn site for boss '{bossId}'.",
+                        this);
+                }
+
+                return null;
+            }
+
+            if (!TryValidateBossPrefab(out string error))
+            {
+                if (logFailure)
+                {
+                    Debug.LogError(error, this);
+                }
+
+                return null;
+            }
+
+            Vector3 position = _gridManager.HexToWorld(siteHex) +
+                               Vector3.up * NetCombatRules.BossSpawnHeight;
+            GameObject bossObject = Instantiate(netBossPrefab, position, Quaternion.identity);
+            bossObject.name = $"{GetBossDisplayName(definition)} Boss";
+            NetworkObject networkObject = bossObject.GetComponent<NetworkObject>();
+            NetWildMonster boss = bossObject.GetComponent<NetWildMonster>();
+            if (networkObject == null || boss == null)
+            {
+                Destroy(bossObject);
+                return null;
+            }
+
+            boss.ConfigureBoss(definition);
+            boss.Defeated += HandleBossDefeated;
+            _activeBosses.Add(bossId, boss);
+            _activeBossSites.Add(bossId, siteHex);
+            networkObject.Spawn();
+            return boss;
+        }
+
+        private bool TryChooseBossSite(out HexCoord siteHex)
+        {
+            siteHex = default;
+            if (_gridManager == null)
+            {
+                return false;
+            }
+
+            foreach (KeyValuePair<HexCoord, HexTileData> tileEntry in _gridManager.Tiles)
+            {
+                HexTileData tile = tileEntry.Value;
+                if (tile.Biome == BiomeType.Mountain &&
+                    tile.HasRareDragonSite &&
+                    !IsActiveBossSite(tileEntry.Key))
+                {
+                    siteHex = tileEntry.Key;
+                    return true;
+                }
+            }
+
+            Vector3 referencePosition = ResolveBossSiteReferencePosition();
+            HexCoord referenceHex = _gridManager.WorldToHex(referencePosition);
+            bool foundUnownedTile = false;
+            float closestDistanceSquared = float.PositiveInfinity;
+            foreach (KeyValuePair<HexCoord, HexTileData> tileEntry in _gridManager.Tiles)
+            {
+                if (tileEntry.Value.IsOwned ||
+                    tileEntry.Key.Equals(referenceHex) ||
+                    IsActiveBossSite(tileEntry.Key))
+                {
+                    continue;
+                }
+
+                Vector3 tilePosition = _gridManager.HexToWorld(tileEntry.Key);
+                float distanceSquared = (tilePosition - referencePosition).sqrMagnitude;
+                if (distanceSquared < closestDistanceSquared)
+                {
+                    closestDistanceSquared = distanceSquared;
+                    siteHex = tileEntry.Key;
+                    foundUnownedTile = true;
+                }
+            }
+
+            return foundUnownedTile;
+        }
+
+        private bool IsActiveBossSite(HexCoord siteHex)
+        {
+            foreach (KeyValuePair<string, HexCoord> entry in _activeBossSites)
+            {
+                if (entry.Value.Equals(siteHex))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private Vector3 ResolveBossSiteReferencePosition()
+        {
+            NetPlayerCombat[] players = FindObjectsByType<NetPlayerCombat>(
+                FindObjectsInactive.Exclude,
+                FindObjectsSortMode.None);
+            for (int i = 0; i < players.Length; i++)
+            {
+                NetPlayerCombat player = players[i];
+                if (player != null && player.IsSpawned)
+                {
+                    return player.transform.position;
+                }
+            }
+
+            return transform.position;
+        }
+
+        private static string GetBossDisplayName(BossDefinition definition)
+        {
+            return string.IsNullOrWhiteSpace(definition.DisplayName)
+                ? definition.Id
+                : definition.DisplayName;
+        }
+
+        private void HandleBossDefeated(NetWildMonster boss)
+        {
+            if (boss == null)
+            {
+                return;
+            }
+
+            boss.Defeated -= HandleBossDefeated;
+            string bossId = boss.BossId;
+            if (string.IsNullOrWhiteSpace(bossId) && boss.BossDefinition != null)
+            {
+                bossId = boss.BossDefinition.Id;
+            }
+
+            if (string.IsNullOrWhiteSpace(bossId))
+            {
+                return;
+            }
+
+            bossId = bossId.Trim();
+            _activeBosses.Remove(bossId);
+            _activeBossSites.Remove(bossId);
+            BossDefinition definition = boss.BossDefinition;
+            if (definition == null)
+            {
+                return;
+            }
+
+            float delay = Mathf.Max(0f, definition.RespawnDelaySeconds);
+            _pendingBossRespawns.Add(new PendingBossRespawn
+            {
+                BossId = bossId,
+                Definition = definition,
+                RemainingSeconds = delay
+            });
+            Debug.Log(
+                $"{GetBossDisplayName(definition)} defeated! It will return in {delay:0.#} seconds.",
+                this);
+        }
+
+        private void UpdateBossRespawns()
+        {
+            for (int i = _pendingBossRespawns.Count - 1; i >= 0; i--)
+            {
+                PendingBossRespawn entry = _pendingBossRespawns[i];
+                if (entry == null || entry.Definition == null)
+                {
+                    _pendingBossRespawns.RemoveAt(i);
+                    continue;
+                }
+
+                if (_activeBosses.ContainsKey(entry.BossId))
+                {
+                    _pendingBossRespawns.RemoveAt(i);
+                    continue;
+                }
+
+                if (entry.RemainingSeconds > 0f)
+                {
+                    entry.RemainingSeconds = Mathf.Max(0f, entry.RemainingSeconds - Time.deltaTime);
+                    if (entry.RemainingSeconds > 0f)
+                    {
+                        continue;
+                    }
+                }
+
+                if (SpawnBoss(entry.Definition, false) != null)
+                {
+                    _pendingBossRespawns.RemoveAt(i);
+                }
             }
         }
 

@@ -1296,6 +1296,8 @@ MonoBehaviour:
   dogAttackCooldownSeconds: 0.6
   horseCount: 3
   horseRespawnDelaySeconds: 60
+  netBossPrefab: {fileID: 3279046602009640968, guid: 41784fd93abf8fe4e9fa9ad299d35023, type: 3}
+  bossDefinitions: []
 --- !u!1 &1486251846
 GameObject:
   m_ObjectHideFlags: 0

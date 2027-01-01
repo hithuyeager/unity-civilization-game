@@ -492,7 +492,7 @@ namespace Civilization.Net
             for (int i = 0; i < monsters.Length; i++)
             {
                 NetWildMonster monster = monsters[i];
-                if (monster == null || !monster.IsSpawned || !monster.IsAlive)
+                if (monster == null || !monster.IsSpawned || !monster.IsAlive || monster.IsBoss)
                 {
                     continue;
                 }
@@ -765,14 +765,14 @@ namespace Civilization.Net
                 _comboIndex = 0;
             }
 
-            float damage = NetCombatRules.GetComboDamage(_comboIndex);
-            _lastAttackTime = Time.time;
-            _comboIndex = NetCombatRules.GetNextComboIndex(_comboIndex);
-
             Vector3 origin = transform.position;
+            NetWildMonster nearestBoss = FindNearestLivingBoss();
             NetWildMonster nearestMonster = FindNearestLivingMonster();
             NetPlayerCombat nearestPlayer = FindNearestLivingPlayer();
             NetNpc nearestGuard = FindNearestAttackableGuard();
+            float bossDistanceSq = nearestBoss != null
+                ? (nearestBoss.transform.position - origin).sqrMagnitude
+                : float.PositiveInfinity;
             float monsterDistanceSq = nearestMonster != null
                 ? (nearestMonster.transform.position - origin).sqrMagnitude
                 : float.PositiveInfinity;
@@ -782,6 +782,21 @@ namespace Civilization.Net
             float guardDistanceSq = nearestGuard != null
                 ? (nearestGuard.transform.position - origin).sqrMagnitude
                 : float.PositiveInfinity;
+            float nearestHostileDistanceSq = Mathf.Min(
+                monsterDistanceSq,
+                Mathf.Min(playerDistanceSq, guardDistanceSq));
+            if (nearestBoss != null &&
+                (float.IsPositiveInfinity(nearestHostileDistanceSq) ||
+                 bossDistanceSq < nearestHostileDistanceSq))
+            {
+                _lastAttackTime = Time.time;
+                nearestBoss.TakeDamage(NetCombatRules.BossDamage, OwnerClientId);
+                return;
+            }
+
+            float damage = NetCombatRules.GetComboDamage(_comboIndex);
+            _lastAttackTime = Time.time;
+            _comboIndex = NetCombatRules.GetNextComboIndex(_comboIndex);
             if (nearestGuard != null &&
                 guardDistanceSq <= playerDistanceSq &&
                 guardDistanceSq <= monsterDistanceSq)
@@ -924,12 +939,41 @@ namespace Civilization.Net
             for (int i = 0; i < monsters.Length; i++)
             {
                 NetWildMonster monster = monsters[i];
-                if (monster == null || !monster.IsSpawned || !monster.IsAlive)
+                if (monster == null || !monster.IsSpawned || !monster.IsAlive || monster.IsBoss)
                 {
                     continue;
                 }
 
                 if (!IsTargetInFront(monster.transform.position))
+                {
+                    continue;
+                }
+
+                float distanceSquared = (monster.transform.position - origin).sqrMagnitude;
+                if (distanceSquared > nearestDistanceSquared)
+                {
+                    continue;
+                }
+
+                nearest = monster;
+                nearestDistanceSquared = distanceSquared;
+            }
+
+            return nearest;
+        }
+
+        private NetWildMonster FindNearestLivingBoss()
+        {
+            NetWildMonster nearest = null;
+            float nearestDistanceSquared =
+                NetCombatRules.BossInteractionRange * NetCombatRules.BossInteractionRange;
+            Vector3 origin = transform.position;
+            NetWildMonster[] monsters = FindObjectsByType<NetWildMonster>(FindObjectsInactive.Exclude);
+
+            for (int i = 0; i < monsters.Length; i++)
+            {
+                NetWildMonster monster = monsters[i];
+                if (monster == null || !monster.IsSpawned || !monster.IsAlive || !monster.IsBoss)
                 {
                     continue;
                 }

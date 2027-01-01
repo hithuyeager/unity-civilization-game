@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using UnityEngine;
+using Unity.Collections;
 using Unity.Netcode;
 using Civilization.Monsters;
 using Civilization.World;
@@ -48,6 +49,28 @@ namespace Civilization.Net
             NetworkVariableReadPermission.Everyone,
             NetworkVariableWritePermission.Server);
 
+        private readonly NetworkVariable<bool> _isBoss = new NetworkVariable<bool>(
+            false,
+            NetworkVariableReadPermission.Everyone,
+            NetworkVariableWritePermission.Server);
+
+        private readonly NetworkVariable<FixedString64Bytes> _bossId =
+            new NetworkVariable<FixedString64Bytes>(
+                default,
+                NetworkVariableReadPermission.Everyone,
+                NetworkVariableWritePermission.Server);
+
+        private readonly NetworkVariable<FixedString64Bytes> _bossDisplayName =
+            new NetworkVariable<FixedString64Bytes>(
+                default,
+                NetworkVariableReadPermission.Everyone,
+                NetworkVariableWritePermission.Server);
+
+        private bool _configuredIsBoss;
+        private BossDefinition _configuredBoss;
+        private string _configuredBossId = string.Empty;
+        private string _configuredBossDisplayName = string.Empty;
+        private float _bossAttackTimer;
         private MonsterSpecies _configuredSpecies = MonsterSpecies.Dog;
         private float _configuredMaxHp = NetCombatRules.DefaultMaxHp;
         private float _configuredRoamingRadius = NetCombatRules.DefaultRoamingRadius;
@@ -92,12 +115,22 @@ namespace Civilization.Net
         public float CurrentHp => _hp.Value;
         public float MaxHp => _maxHp.Value;
         public bool IsAlive => IsSpawned && !_isDead && !_isCaptured && _hp.Value > 0f;
+        public bool IsBoss => _isBoss.Value || _configuredIsBoss;
+        public string BossId => !string.IsNullOrEmpty(_configuredBossId)
+            ? _configuredBossId
+            : _bossId.Value.ToString();
+        public string BossDisplayName => !string.IsNullOrEmpty(_configuredBossDisplayName)
+            ? _configuredBossDisplayName
+            : _bossDisplayName.Value.ToString();
+        public BossDefinition BossDefinition => _configuredBoss;
 
         public event System.Action<NetWildMonster> Lost;
+        public event System.Action<NetWildMonster> Defeated;
 
         public bool CanBeCaptured =>
             IsServer &&
             IsSpawned &&
+            !IsBoss &&
             !_isDead &&
             !_isCaptured &&
             Species != MonsterSpecies.Horse &&
@@ -108,6 +141,7 @@ namespace Civilization.Net
         {
             if (!IsServer ||
                 !IsSpawned ||
+                IsBoss ||
                 _isDead ||
                 _isCaptured ||
                 Species != MonsterSpecies.Horse ||
@@ -167,7 +201,7 @@ namespace Civilization.Net
         /// </summary>
         public bool TryCapture()
         {
-            if (!CanBeCaptured)
+            if (IsBoss || !CanBeCaptured)
             {
                 return false;
             }
@@ -222,6 +256,37 @@ namespace Civilization.Net
         }
 
         /// <summary>
+        /// Server-only configuration for a stationary BossDefinition-driven boss.
+        /// </summary>
+        public void ConfigureBoss(BossDefinition definition)
+        {
+            if (definition == null)
+            {
+                throw new System.ArgumentNullException(nameof(definition));
+            }
+
+            _configuredIsBoss = true;
+            _configuredBoss = definition;
+            _configuredBossId = string.IsNullOrWhiteSpace(definition.Id)
+                ? "boss"
+                : definition.Id.Trim();
+            _configuredBossDisplayName = string.IsNullOrWhiteSpace(definition.DisplayName)
+                ? _configuredBossId
+                : definition.DisplayName.Trim();
+            _configuredSpecies = MonsterSpecies.Dog;
+            _configuredMaxHp = Mathf.Max(0.01f, definition.MaxHp);
+            _configuredRoamingRadius = 0f;
+            _configuredAttackDamage = Mathf.Max(0f, definition.AttackDamage);
+            _configuredWindUpSeconds = 0.01f;
+            _configuredAttackRange = NetCombatRules.BossAttackRange;
+            _configuredChaseRange = 0f;
+            _configuredGiveUpRange = 0f;
+            _configuredChaseSpeedMultiplier = 0f;
+            _configuredAttackCooldownSeconds = NetCombatRules.BossAttackInterval;
+            _hasPlayfieldBounds = false;
+        }
+
+        /// <summary>
         /// Server-only configuration that confines this monster to unowned Forest traversal and walls.
         /// </summary>
         public void ConfigureHorseHabitat(HexGridManager gridManager, NetLandManager landManager)
@@ -239,17 +304,33 @@ namespace Civilization.Net
 
             if (IsServer)
             {
+                _isBoss.Value = _configuredIsBoss;
+                if (_configuredIsBoss)
+                {
+                    _bossId.Value = new FixedString64Bytes(_configuredBossId ?? string.Empty);
+                    _bossDisplayName.Value = new FixedString64Bytes(_configuredBossDisplayName ?? string.Empty);
+                }
+
                 _species.Value = (int)_configuredSpecies;
                 _maxHp.Value = _configuredMaxHp;
                 _hp.Value = _configuredMaxHp;
                 _groundY = transform.position.y;
-                _spawnPosition = ClampToPlayfield(transform.position);
-                _spawnPosition.y = _groundY;
-                transform.position = _spawnPosition;
-                _targetPosition = ChooseRoamTarget();
-                if (_hasForestHabitat)
+                if (_configuredIsBoss)
                 {
-                    SubscribeLandEvents();
+                    _spawnPosition = transform.position;
+                    _targetPosition = _spawnPosition;
+                    _bossAttackTimer = 0f;
+                }
+                else
+                {
+                    _spawnPosition = ClampToPlayfield(transform.position);
+                    _spawnPosition.y = _groundY;
+                    transform.position = _spawnPosition;
+                    _targetPosition = ChooseRoamTarget();
+                    if (_hasForestHabitat)
+                    {
+                        SubscribeLandEvents();
+                    }
                 }
             }
 
@@ -286,6 +367,12 @@ namespace Civilization.Net
             }
 
             float deltaTime = Time.deltaTime;
+            if (IsBoss)
+            {
+                UpdateBossCombat(deltaTime);
+                return;
+            }
+
             if (_isFleeing)
             {
                 _fleeTimer -= deltaTime;
@@ -357,6 +444,16 @@ namespace Civilization.Net
 
             float remaining = Mathf.Max(0f, _hp.Value - amount);
             _hp.Value = remaining;
+            if (IsBoss)
+            {
+                if (remaining <= 0f)
+                {
+                    DieBoss();
+                }
+
+                return;
+            }
+
             if (remaining <= 0f)
             {
                 Die(killerClientId);
@@ -405,6 +502,74 @@ namespace Civilization.Net
             if (NetworkObject != null && NetworkObject.IsSpawned)
             {
                 NetworkObject.Despawn(true);
+            }
+        }
+
+        private void DieBoss()
+        {
+            if (_isDead)
+            {
+                return;
+            }
+
+            _isDead = true;
+            _isFleeing = false;
+            _isWindingUp = false;
+            _target = null;
+            _bossAttackTimer = 0f;
+            Defeated?.Invoke(this);
+            if (NetworkObject != null && NetworkObject.IsSpawned)
+            {
+                NetworkObject.Despawn(true);
+            }
+        }
+
+        private void UpdateBossCombat(float deltaTime)
+        {
+            float rangeSquared = NetCombatRules.BossAttackRange * NetCombatRules.BossAttackRange;
+            Vector3 position = transform.position;
+            NetPlayerCombat[] players = FindObjectsByType<NetPlayerCombat>(FindObjectsInactive.Exclude);
+            bool anyPlayerInRange = false;
+            for (int i = 0; i < players.Length; i++)
+            {
+                NetPlayerCombat player = players[i];
+                if (player == null || !player.IsSpawned || !player.IsAlive)
+                {
+                    continue;
+                }
+
+                if ((player.transform.position - position).sqrMagnitude <= rangeSquared)
+                {
+                    anyPlayerInRange = true;
+                    break;
+                }
+            }
+
+            if (!anyPlayerInRange)
+            {
+                _bossAttackTimer = 0f;
+                return;
+            }
+
+            _bossAttackTimer += deltaTime;
+            if (_bossAttackTimer < NetCombatRules.BossAttackInterval)
+            {
+                return;
+            }
+
+            _bossAttackTimer = 0f;
+            for (int i = 0; i < players.Length; i++)
+            {
+                NetPlayerCombat player = players[i];
+                if (player == null || !player.IsSpawned || !player.IsAlive)
+                {
+                    continue;
+                }
+
+                if ((player.transform.position - position).sqrMagnitude <= rangeSquared)
+                {
+                    player.ApplyDamage(_configuredAttackDamage);
+                }
             }
         }
 
@@ -1108,7 +1273,10 @@ namespace Civilization.Net
                 return;
             }
 
-            string label = $"{NetCombatRules.GetDisplayName(Species)} HP: {_hp.Value:0}/{_maxHp.Value:0}";
+            string displayName = IsBoss && !string.IsNullOrEmpty(BossDisplayName)
+                ? BossDisplayName
+                : NetCombatRules.GetDisplayName(Species);
+            string label = $"{displayName} HP: {_hp.Value:0}/{_maxHp.Value:0}";
             GUI.Label(new Rect(screen.x - 60f, Screen.height - screen.y - 10f, 140f, 22f), label);
         }
     }
