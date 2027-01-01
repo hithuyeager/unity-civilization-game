@@ -158,6 +158,7 @@ namespace Civilization.Net
         public float MaxHealth => NetCombatRules.MaxHealth;
         public float Energy => _energy.Value;
         public float MaxEnergyValue => MaxEnergy;
+        public int ClanLevel => _landPlayer != null ? _landPlayer.ClanLevel : 1;
 
         public void RequestSpendEnergy(float amount)
         {
@@ -1258,6 +1259,7 @@ namespace Civilization.Net
                 return false;
             }
 
+            display.ServerConfigureGateDefense(OwnerClientId);
             _gateBossDisplay = display;
             return true;
         }
@@ -1567,7 +1569,12 @@ namespace Civilization.Net
             {
                 NetWildMonster monster = monsters[i];
                 if (monster == null || !monster.IsSpawned || !monster.IsAlive ||
-                    !monster.IsBoss || monster.IsGateDisplay)
+                    !monster.IsBoss)
+                {
+                    continue;
+                }
+
+                if (monster.IsGateDisplay && !monster.ServerCanBeAttackedBy(OwnerClientId))
                 {
                     continue;
                 }
@@ -1649,6 +1656,26 @@ namespace Civilization.Net
             }
 
             return nearest;
+        }
+
+        private NetWildMonster FindOwnGateDefender()
+        {
+            NetWildMonster[] monsters = FindObjectsByType<NetWildMonster>(
+                FindObjectsInactive.Exclude,
+                FindObjectsSortMode.None);
+            for (int i = 0; i < monsters.Length; i++)
+            {
+                NetWildMonster monster = monsters[i];
+                if (monster != null &&
+                    monster.IsSpawned &&
+                    monster.IsGateDefender &&
+                    monster.GateDefenseOwnerClientId == OwnerClientId)
+                {
+                    return monster;
+                }
+            }
+
+            return null;
         }
 
         private static string GetGuardStateDisplay(NetNpc guard)
@@ -2233,7 +2260,7 @@ namespace Civilization.Net
             }
 
             const float width = 380f;
-            float height = 106f +
+            float height = 132f +
                            Mathf.Max(1, males.Count) * 28f +
                            Mathf.Max(1, bossIds.Count) * 28f;
             Rect panel = new Rect(Screen.width * 0.5f - width * 0.5f, 96f, width, height);
@@ -2296,6 +2323,15 @@ namespace Civilization.Net
             GUI.Label(
                 new Rect(labelX, rowY, rowWidth, 24f),
                 $"Gate Boss: {(string.IsNullOrEmpty(assignedBossId) ? "None" : "Assigned")} (max 1)");
+            rowY += 26f;
+
+            NetWildMonster gateDefender = FindOwnGateDefender();
+            string gateDefenderState = gateDefender != null
+                ? $"{gateDefender.GateDefenseStateDisplay} HP: {gateDefender.GateDefenseHp:0}/{gateDefender.GateDefenseMaxHp:0}"
+                : "None";
+            GUI.Label(
+                new Rect(labelX, rowY, rowWidth, 24f),
+                $"Gate Boss state: {gateDefenderState}");
             rowY += 26f;
 
             if (bossIds.Count == 0)

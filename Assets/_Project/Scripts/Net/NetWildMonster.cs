@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using UnityEngine;
 using Unity.Collections;
 using Unity.Netcode;
+using Civilization.Clan;
 using Civilization.Monsters;
 using Civilization.World;
 
@@ -27,8 +28,25 @@ namespace Civilization.Net
         private const float BossAggroRange = 25f;
         private const float BossLeashRange = 40f;
         private const float BossChaseSpeed = 6f;
+        private const float GateDefenseRangeFromPost = 15f;
+        private const float GateDefenseAttackDamage = 15f;
+        private const float GateDefenseAttackInterval = 2f;
+        private const float GateDefenseAttackDistance = 3f;
+        private const float GateDefenseMoveSpeed = 6f;
+        private const float GateDefenseFlightHeight = 4f;
+        private const float GateDefenseHealFractionPerSecond = 0.1f;
+        private const float GateDefenseHealDelaySeconds = 4f;
+        private const float GateGuardDownSeconds = 10f;
+        private const float GateBossDownSeconds = 20f;
 
         private enum BossState
+        {
+            Idle,
+            Chasing,
+            Returning
+        }
+
+        private enum GateDefenseMode
         {
             Idle,
             Chasing,
@@ -102,6 +120,22 @@ namespace Civilization.Net
                 NetworkVariableReadPermission.Everyone,
                 NetworkVariableWritePermission.Server);
 
+        private readonly NetworkVariable<bool> _gateDefenseActive = new NetworkVariable<bool>(
+            false,
+            NetworkVariableReadPermission.Everyone,
+            NetworkVariableWritePermission.Server);
+
+        private readonly NetworkVariable<ulong> _gateDefenseOwnerClientId =
+            new NetworkVariable<ulong>(
+                0UL,
+                NetworkVariableReadPermission.Everyone,
+                NetworkVariableWritePermission.Server);
+
+        private readonly NetworkVariable<int> _gateDefenseState = new NetworkVariable<int>(
+            0,
+            NetworkVariableReadPermission.Everyone,
+            NetworkVariableWritePermission.Server);
+
         private bool _configuredIsBoss;
         private bool _configuredGateDisplay;
         private BossDefinition _configuredBoss;
@@ -137,6 +171,15 @@ namespace Civilization.Net
         private NetPlayerCombat _target;
         private HexGridManager _habitatGrid;
         private NetLandManager _landManager;
+        private GateDefenseSession _gateDefenseSession;
+        private DefenderHandle _gateDefenseHandle;
+        private GateDefenseMode _gateDefenseMode = GateDefenseMode.Idle;
+        private NetPlayerCombat _gateTargetPlayer;
+        private NetWildMonster _gateTargetMonster;
+        private float _gateAttackCooldownRemaining;
+        private Vector3 _gatePostPosition;
+        private Quaternion _gatePostRotation = Quaternion.identity;
+        private Vector3 _gatePostScale = Vector3.one;
         private bool _hasForestHabitat;
         private bool _wallsDirty = true;
         private bool _landEventsSubscribed;
@@ -162,6 +205,27 @@ namespace Civilization.Net
             : _bossDisplayName.Value.ToString();
         public BossDefinition BossDefinition => _configuredBoss;
         public bool IsGateDisplay => _isGateDisplay.Value || _configuredGateDisplay;
+        public bool IsGateDefender => IsGateDisplay && _gateDefenseActive.Value;
+        public ulong GateDefenseOwnerClientId => _gateDefenseOwnerClientId.Value;
+        public float GateDefenseHp => _hp.Value;
+        public float GateDefenseMaxHp => _maxHp.Value;
+        public string GateDefenseStateDisplay
+        {
+            get
+            {
+                switch (_gateDefenseState.Value)
+                {
+                    case 1:
+                        return "Chasing";
+                    case 2:
+                        return "Returning";
+                    case 3:
+                        return "Down";
+                    default:
+                        return "Idle";
+                }
+            }
+        }
 
         public event System.Action<NetWildMonster> Lost;
         public event System.Action<NetWildMonster> Defeated;
@@ -381,6 +445,45 @@ namespace Civilization.Net
         }
 
         /// <summary>
+        /// Server-only activation of the assigned gate defender rules for this gate boss.
+        /// </summary>
+        public void ServerConfigureGateDefense(ulong ownerClientId)
+        {
+            if (!IsServer || !IsSpawned || !IsGateDisplay)
+            {
+                return;
+            }
+
+            if (_gateDefenseActive.Value && _gateDefenseOwnerClientId.Value == ownerClientId)
+            {
+                return;
+            }
+
+            _gateDefenseOwnerClientId.Value = ownerClientId;
+            _gateDefenseActive.Value = true;
+            _gatePostPosition = transform.position;
+            _gatePostRotation = transform.rotation;
+            _gatePostScale = transform.localScale;
+            InitializeGateDefenseSession();
+            _gateAttackCooldownRemaining = 0f;
+            ClearGateTarget();
+            ApplyGateDefensePostPose();
+            PublishGateDefenseSnapshot();
+        }
+
+        /// <summary>
+        /// Server-only check for whether a player may damage this defender.
+        /// </summary>
+        public bool ServerCanBeAttackedBy(ulong attackerClientId)
+        {
+            return IsServer &&
+                   IsSpawned &&
+                   IsGateDefender &&
+                   IsAlive &&
+                   attackerClientId != _gateDefenseOwnerClientId.Value;
+        }
+
+        /// <summary>
         /// Server-only gate display pose; replicated to every client and late joiner.
         /// </summary>
         public void ServerSetGatePose(Vector3 position, Quaternion rotation, float scale)
@@ -390,9 +493,12 @@ namespace Civilization.Net
                 return;
             }
 
+            _gatePostPosition = position;
+            _gatePostRotation = rotation;
+            _gatePostScale = Vector3.one * Mathf.Max(0.0001f, scale);
             _gateDisplayPosition.Value = position;
             _gateDisplayRotation.Value = rotation;
-            _gateDisplayScale.Value = Vector3.one * Mathf.Max(0.0001f, scale);
+            _gateDisplayScale.Value = _gatePostScale;
             ApplyGatePose();
         }
 
@@ -513,6 +619,13 @@ namespace Civilization.Net
                 }
 
                 _isGateDisplay.Value = _configuredGateDisplay;
+                if (_configuredGateDisplay)
+                {
+                    _gatePostPosition = transform.position;
+                    _gatePostRotation = transform.rotation;
+                    _gatePostScale = transform.localScale;
+                }
+
                 if (_configuredIsBoss)
                 {
                     _bossId.Value = new FixedString64Bytes(_configuredBossId ?? string.Empty);
@@ -581,13 +694,23 @@ namespace Civilization.Net
 
         private void Update()
         {
-            if (!IsServer || !IsSpawned || !IsAlive)
+            if (!IsServer || !IsSpawned)
             {
                 return;
             }
 
             float deltaTime = Time.deltaTime;
             if (IsGateDisplay)
+            {
+                if (IsGateDefender)
+                {
+                    UpdateGateDefense(deltaTime);
+                }
+
+                return;
+            }
+
+            if (!IsAlive)
             {
                 return;
             }
@@ -661,8 +784,19 @@ namespace Civilization.Net
         /// </summary>
         public void TakeDamage(float amount, ulong killerClientId)
         {
-            if (!IsServer || !IsSpawned || _isDead || IsGateDisplay || amount <= 0f ||
+            if (!IsServer || !IsSpawned || _isDead || amount <= 0f ||
                 float.IsNaN(amount) || float.IsInfinity(amount))
+            {
+                return;
+            }
+
+            if (IsGateDefender)
+            {
+                ApplyGateDefenseDamage(amount);
+                return;
+            }
+
+            if (IsGateDisplay)
             {
                 return;
             }
@@ -870,6 +1004,550 @@ namespace Civilization.Net
             {
                 transform.rotation = Quaternion.LookRotation(movement);
             }
+        }
+
+        private void InitializeGateDefenseSession()
+        {
+            _gateDefenseHandle = DefenderHandle.ForBoss(BossId);
+            _gateDefenseSession = new GateDefenseSession(
+                GateDefenseHealFractionPerSecond,
+                GateDefenseHealDelaySeconds,
+                GateGuardDownSeconds,
+                GateBossDownSeconds);
+            float baseMaxHp = _configuredBoss != null
+                ? _configuredBoss.MaxHp
+                : _configuredMaxHp;
+            float scaledMaxHp = ClanCombatScaling.ScaleDefenderHealth(
+                baseMaxHp,
+                GetGateOwnerClanLevel());
+            _gateDefenseSession.RegisterOrUpdateMaxHp(_gateDefenseHandle, scaledMaxHp);
+            _gateDefenseMode = GateDefenseMode.Idle;
+        }
+
+        private void SyncGateDefenseMaxHp()
+        {
+            if (_gateDefenseSession == null)
+            {
+                return;
+            }
+
+            float baseMaxHp = _configuredBoss != null
+                ? _configuredBoss.MaxHp
+                : _configuredMaxHp;
+            float scaledMaxHp = ClanCombatScaling.ScaleDefenderHealth(
+                baseMaxHp,
+                GetGateOwnerClanLevel());
+            _gateDefenseSession.SetMaxHp(_gateDefenseHandle, scaledMaxHp);
+        }
+
+        private int GetGateOwnerClanLevel()
+        {
+            NetPlayerCombat owner = FindGateOwnerPlayer();
+            return owner != null
+                ? owner.ClanLevel
+                : ClanCombatScaling.MinClanLevel;
+        }
+
+        private NetPlayerCombat FindGateOwnerPlayer()
+        {
+            ulong ownerClientId = _gateDefenseOwnerClientId.Value;
+            NetworkManager manager = NetworkManager.Singleton;
+            if (manager != null &&
+                manager.ConnectedClients.TryGetValue(ownerClientId, out NetworkClient client) &&
+                client != null &&
+                client.PlayerObject != null)
+            {
+                NetPlayerCombat owner = client.PlayerObject.GetComponent<NetPlayerCombat>();
+                if (owner != null)
+                {
+                    return owner;
+                }
+            }
+
+            NetPlayerCombat[] players = FindObjectsByType<NetPlayerCombat>(FindObjectsInactive.Exclude);
+            for (int i = 0; i < players.Length; i++)
+            {
+                NetPlayerCombat player = players[i];
+                if (player != null && player.IsSpawned && player.OwnerClientId == ownerClientId)
+                {
+                    return player;
+                }
+            }
+
+            return null;
+        }
+
+        private void PublishGateDefenseSnapshot()
+        {
+            if (_gateDefenseSession == null ||
+                !_gateDefenseSession.TryGetHealth(_gateDefenseHandle, out GateDefenseSession.HealthSnapshot snapshot))
+            {
+                return;
+            }
+
+            if (!Mathf.Approximately(_maxHp.Value, snapshot.MaxHp))
+            {
+                _maxHp.Value = snapshot.MaxHp;
+            }
+
+            if (!Mathf.Approximately(_hp.Value, snapshot.CurrentHp))
+            {
+                _hp.Value = snapshot.CurrentHp;
+            }
+
+            int state = snapshot.IsDown
+                ? 3
+                : (int)_gateDefenseMode;
+            if (_gateDefenseState.Value != state)
+            {
+                _gateDefenseState.Value = state;
+            }
+        }
+
+        private void ApplyGateDefenseDamage(float amount)
+        {
+            if (_gateDefenseSession == null)
+            {
+                InitializeGateDefenseSession();
+            }
+
+            if (_gateDefenseSession == null)
+            {
+                return;
+            }
+
+            GateDefenseSession.DamageResult result =
+                _gateDefenseSession.ApplyDamage(_gateDefenseHandle, amount);
+            if (!result.Applied)
+            {
+                return;
+            }
+
+            if (result.KnockedOut)
+            {
+                NotifyGateKnockedOut();
+            }
+
+            PublishGateDefenseSnapshot();
+        }
+
+        private void NotifyGateKnockedOut()
+        {
+            _gateAttackCooldownRemaining = 0f;
+            if (_gateDefenseMode == GateDefenseMode.Chasing)
+            {
+                BeginGateReturn();
+            }
+            else if (_gateDefenseMode == GateDefenseMode.Idle)
+            {
+                ClearGateTarget();
+                ApplyGateDefensePostPose();
+            }
+        }
+
+        private void UpdateGateDefense(float deltaTime)
+        {
+            if (_gateDefenseSession == null)
+            {
+                InitializeGateDefenseSession();
+            }
+
+            if (_gateDefenseSession == null)
+            {
+                return;
+            }
+
+            SyncGateDefenseMaxHp();
+            if (deltaTime > 0f)
+            {
+                _gateDefenseSession.Tick(deltaTime);
+            }
+
+            if (_gateDefenseSession.IsDown(_gateDefenseHandle))
+            {
+                if (_gateDefenseMode == GateDefenseMode.Chasing)
+                {
+                    BeginGateReturn();
+                }
+
+                if (_gateDefenseMode == GateDefenseMode.Returning)
+                {
+                    if (deltaTime > 0f)
+                    {
+                        UpdateGateReturning(deltaTime);
+                    }
+                }
+                else if (_gateDefenseMode == GateDefenseMode.Idle)
+                {
+                    ClearGateTarget();
+                    ApplyGateDefensePostPose();
+                }
+
+                PublishGateDefenseSnapshot();
+                return;
+            }
+
+            if (_gateDefenseMode == GateDefenseMode.Idle)
+            {
+                if (TryAcquireGateTarget())
+                {
+                    _gateDefenseMode = GateDefenseMode.Chasing;
+                    _gateAttackCooldownRemaining = 0f;
+                }
+
+                PublishGateDefenseSnapshot();
+                return;
+            }
+
+            if (_gateDefenseMode == GateDefenseMode.Returning)
+            {
+                if (deltaTime > 0f)
+                {
+                    UpdateGateReturning(deltaTime);
+                }
+
+                PublishGateDefenseSnapshot();
+                return;
+            }
+
+            if (deltaTime <= 0f)
+            {
+                PublishGateDefenseSnapshot();
+                return;
+            }
+
+            if (_gateAttackCooldownRemaining > 0f)
+            {
+                _gateAttackCooldownRemaining = Mathf.Max(
+                    0f,
+                    _gateAttackCooldownRemaining - deltaTime);
+            }
+
+            if (!IsGateTargetLiving())
+            {
+                BeginGateReturn();
+                PublishGateDefenseSnapshot();
+                return;
+            }
+
+            if (!IsGateTargetReachable())
+            {
+                BeginGateReturn();
+                PublishGateDefenseSnapshot();
+                return;
+            }
+
+            UpdateGateChase(deltaTime);
+            PublishGateDefenseSnapshot();
+        }
+
+        private bool TryAcquireGateTarget()
+        {
+            float maxDistance = GetGateMaximumHorizontalReach() + GateDefenseAttackDistance;
+            float maxDistanceSquared = maxDistance * maxDistance;
+            Vector3 postPosition = _gatePostPosition;
+            ulong ownerClientId = _gateDefenseOwnerClientId.Value;
+
+            NetPlayerCombat nearestPlayer = null;
+            float nearestPlayerDistanceSquared = float.PositiveInfinity;
+            NetPlayerCombat[] players = FindObjectsByType<NetPlayerCombat>(FindObjectsInactive.Exclude);
+            for (int i = 0; i < players.Length; i++)
+            {
+                NetPlayerCombat player = players[i];
+                if (player == null ||
+                    !player.IsSpawned ||
+                    !player.IsAlive ||
+                    player.IsRespawnProtected ||
+                    player.OwnerClientId == ownerClientId)
+                {
+                    continue;
+                }
+
+                float distanceSquared = FlatDistanceSquared(postPosition, player.transform.position);
+                if (distanceSquared > maxDistanceSquared ||
+                    distanceSquared >= nearestPlayerDistanceSquared)
+                {
+                    continue;
+                }
+
+                nearestPlayer = player;
+                nearestPlayerDistanceSquared = distanceSquared;
+            }
+
+            NetWildMonster nearestMonster = null;
+            float nearestMonsterDistanceSquared = float.PositiveInfinity;
+            NetWildMonster[] monsters = FindObjectsByType<NetWildMonster>(FindObjectsInactive.Exclude);
+            for (int i = 0; i < monsters.Length; i++)
+            {
+                NetWildMonster monster = monsters[i];
+                if (monster == null ||
+                    monster == this ||
+                    !monster.IsSpawned ||
+                    !monster.IsAlive ||
+                    monster.IsGateDisplay)
+                {
+                    continue;
+                }
+
+                float distanceSquared = FlatDistanceSquared(postPosition, monster.transform.position);
+                if (distanceSquared > maxDistanceSquared ||
+                    distanceSquared >= nearestMonsterDistanceSquared)
+                {
+                    continue;
+                }
+
+                nearestMonster = monster;
+                nearestMonsterDistanceSquared = distanceSquared;
+            }
+
+            if (nearestPlayer != null &&
+                (nearestMonster == null ||
+                 nearestPlayerDistanceSquared <= nearestMonsterDistanceSquared))
+            {
+                _gateTargetPlayer = nearestPlayer;
+                _gateTargetMonster = null;
+                return true;
+            }
+
+            if (nearestMonster != null)
+            {
+                _gateTargetPlayer = null;
+                _gateTargetMonster = nearestMonster;
+                return true;
+            }
+
+            return false;
+        }
+
+        private bool IsGateTargetLiving()
+        {
+            if (_gateTargetPlayer != null)
+            {
+                return _gateTargetPlayer.IsSpawned && _gateTargetPlayer.IsAlive;
+            }
+
+            if (_gateTargetMonster != null)
+            {
+                return _gateTargetMonster.IsSpawned &&
+                       _gateTargetMonster.IsAlive &&
+                       !_gateTargetMonster.IsGateDisplay;
+            }
+
+            return false;
+        }
+
+        private bool IsGateTargetReachable()
+        {
+            if (!IsGateTargetLiving())
+            {
+                return false;
+            }
+
+            float horizontalReach = GetGateMaximumHorizontalReach();
+            return FlatDistance(_gatePostPosition, GetGateTargetPosition()) <=
+                   horizontalReach + GateDefenseAttackDistance;
+        }
+
+        private Vector3 GetGateTargetPosition()
+        {
+            if (_gateTargetPlayer != null)
+            {
+                return _gateTargetPlayer.transform.position;
+            }
+
+            return _gateTargetMonster != null
+                ? _gateTargetMonster.transform.position
+                : _gatePostPosition;
+        }
+
+        private float GetGateMaximumHorizontalReach()
+        {
+            float verticalReach = Mathf.Min(GateDefenseFlightHeight, GateDefenseRangeFromPost);
+            return Mathf.Sqrt(Mathf.Max(
+                0f,
+                GateDefenseRangeFromPost * GateDefenseRangeFromPost -
+                verticalReach * verticalReach));
+        }
+
+        private Vector3 ClampGateToRange(Vector3 postPosition, Vector3 position)
+        {
+            Vector3 offset = position - postPosition;
+            float distanceSq = offset.sqrMagnitude;
+            float maxDistanceSq = GateDefenseRangeFromPost * GateDefenseRangeFromPost;
+            if (distanceSq <= maxDistanceSq || distanceSq <= 0.000001f)
+            {
+                return position;
+            }
+
+            float scale = GateDefenseRangeFromPost / Mathf.Sqrt(distanceSq);
+            return postPosition + offset * scale;
+        }
+
+        private void UpdateGateChase(float deltaTime)
+        {
+            Vector3 postPosition = _gatePostPosition;
+            Vector3 targetPosition = GetGateTargetPosition();
+            Vector3 currentPosition = transform.position;
+            Vector3 desired = targetPosition;
+            desired.y = postPosition.y + GateDefenseFlightHeight;
+            desired = ClampGateToRange(postPosition, desired);
+
+            float step = GateDefenseMoveSpeed * deltaTime;
+            float arrivalTolerance = Mathf.Max(0.15f, step + 0.05f);
+            bool atHoverPoint = (desired - currentPosition).sqrMagnitude <=
+                                arrivalTolerance * arrivalTolerance;
+            if (atHoverPoint &&
+                FlatDistance(currentPosition, targetPosition) <= GateDefenseAttackDistance)
+            {
+                FaceTarget(targetPosition);
+                float attackDamage = ClanCombatScaling.ScaleDamage(
+                    GateDefenseAttackDamage,
+                    GetGateOwnerClanLevel());
+                if (_gateAttackCooldownRemaining <= 0f && attackDamage > 0f)
+                {
+                    if (!AttackGateTarget(attackDamage))
+                    {
+                        if (_gateDefenseSession != null &&
+                            _gateDefenseSession.IsDown(_gateDefenseHandle))
+                        {
+                            NotifyGateKnockedOut();
+                        }
+
+                        return;
+                    }
+
+                    _gateAttackCooldownRemaining = GateDefenseAttackInterval;
+                    if (!IsGateTargetLiving())
+                    {
+                        BeginGateReturn();
+                    }
+                }
+
+                return;
+            }
+
+            if (step <= 0f)
+            {
+                return;
+            }
+
+            Vector3 nextPosition = Vector3.MoveTowards(
+                currentPosition,
+                desired,
+                step);
+            nextPosition = ClampGateToRange(postPosition, nextPosition);
+
+            Vector3 movement = nextPosition - currentPosition;
+            movement.y = 0f;
+            transform.position = nextPosition;
+            if (movement.sqrMagnitude > 0.000001f)
+            {
+                transform.rotation = Quaternion.LookRotation(movement, Vector3.up);
+            }
+            else
+            {
+                FaceTarget(targetPosition);
+            }
+        }
+
+        private bool AttackGateTarget(float attackDamage)
+        {
+            if (_gateTargetPlayer != null)
+            {
+                if (!_gateTargetPlayer.IsSpawned || !_gateTargetPlayer.IsAlive)
+                {
+                    return false;
+                }
+
+                _gateTargetPlayer.ApplyDamage(attackDamage);
+                return true;
+            }
+
+            if (_gateTargetMonster != null)
+            {
+                if (!_gateTargetMonster.IsSpawned ||
+                    !_gateTargetMonster.IsAlive ||
+                    _gateTargetMonster.IsGateDisplay)
+                {
+                    return false;
+                }
+
+                _gateTargetMonster.TakeDamage(attackDamage, _gateDefenseOwnerClientId.Value);
+                return true;
+            }
+
+            return false;
+        }
+
+        private void BeginGateReturn()
+        {
+            ClearGateTarget();
+            _gateAttackCooldownRemaining = 0f;
+            _gateDefenseMode = GateDefenseMode.Returning;
+        }
+
+        private void UpdateGateReturning(float deltaTime)
+        {
+            if (_gateDefenseMode != GateDefenseMode.Returning)
+            {
+                return;
+            }
+
+            Vector3 postPosition = _gatePostPosition;
+            Vector3 currentPosition = transform.position;
+            if (FlatDistance(currentPosition, postPosition) <= 0.01f &&
+                Mathf.Abs(currentPosition.y - postPosition.y) <= 0.01f)
+            {
+                LandGateAtPost();
+                return;
+            }
+
+            if (GateDefenseMoveSpeed <= 0f)
+            {
+                return;
+            }
+
+            Vector3 nextPosition = Vector3.MoveTowards(
+                currentPosition,
+                postPosition,
+                GateDefenseMoveSpeed * deltaTime);
+            Vector3 movement = nextPosition - currentPosition;
+            movement.y = 0f;
+            transform.position = nextPosition;
+            if (movement.sqrMagnitude > 0.000001f)
+            {
+                transform.rotation = Quaternion.LookRotation(movement, Vector3.up);
+            }
+
+            if ((nextPosition - postPosition).sqrMagnitude <= 0.0001f)
+            {
+                LandGateAtPost();
+            }
+        }
+
+        private void LandGateAtPost()
+        {
+            ClearGateTarget();
+            _gateAttackCooldownRemaining = 0f;
+            _gateDefenseMode = GateDefenseMode.Idle;
+            ApplyGateDefensePostPose();
+        }
+
+        private void ClearGateTarget()
+        {
+            _gateTargetPlayer = null;
+            _gateTargetMonster = null;
+        }
+
+        private void ApplyGateDefensePostPose()
+        {
+            if (!IsGateDefender)
+            {
+                return;
+            }
+
+            transform.SetPositionAndRotation(_gatePostPosition, _gatePostRotation);
+            transform.localScale = _gatePostScale;
         }
 
         private void AwardDrop(ulong killerClientId)
