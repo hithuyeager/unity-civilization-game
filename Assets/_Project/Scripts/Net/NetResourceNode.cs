@@ -7,7 +7,7 @@ namespace Civilization.Net
     [RequireComponent(typeof(ResourceNode))]
     public sealed class NetResourceNode : NetworkBehaviour
     {
-        private const float RefillDelaySeconds = 10f;
+        private const float RefillDelaySeconds = 300f;
 
         public NetworkVariable<bool> IsAvailable = new NetworkVariable<bool>(
             true,

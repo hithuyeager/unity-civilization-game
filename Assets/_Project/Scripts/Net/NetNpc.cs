@@ -1465,7 +1465,7 @@ namespace Civilization.Net
         {
             if (_guardTargetMonster != null)
             {
-                _guardTargetMonster.TakeDamage(attackDamage, OwnerId.Value);
+                _guardTargetMonster.TakeDamageFromDefender(attackDamage, OwnerId.Value, this);
                 return;
             }
 
@@ -1950,6 +1950,55 @@ namespace Civilization.Net
                    GuardHealth.Value > 0f &&
                    GuardState.Value != (int)GuardMode.Idle &&
                    GuardState.Value != (int)GuardMode.Down;
+        }
+
+        /// <summary>
+        /// Server-only: returns whether a fighting wild Dog may target this guard.
+        /// </summary>
+        public bool ServerCanBeTargetedByDog()
+        {
+            return IsServer &&
+                   IsSpawned &&
+                   !IsFemale.Value &&
+                   GuardAssigned.Value &&
+                   _guardHasPost &&
+                   !GuardIsDown.Value &&
+                   GuardHealth.Value > 0f &&
+                   GuardState.Value != (int)GuardMode.Idle &&
+                   GuardState.Value != (int)GuardMode.Down;
+        }
+
+        /// <summary>
+        /// Server-only: applies retaliation damage from a Dog to a stationed guard.
+        /// </summary>
+        public bool ServerApplyDogDamage(float amount)
+        {
+            if (!IsServer || !IsSpawned || IsFemale.Value || _guardDefense == null ||
+                amount <= 0f || float.IsNaN(amount) || float.IsInfinity(amount))
+            {
+                return false;
+            }
+
+            if (!GuardAssigned.Value || !_guardHasPost || GuardIsDown.Value)
+            {
+                return false;
+            }
+
+            GateDefenseSession.DamageResult result = _guardDefense.ApplyDamage(GuardHandle, amount);
+            if (!result.Applied)
+            {
+                return false;
+            }
+
+            if (result.KnockedOut)
+            {
+                CancelGuardStateServer();
+                SnapGuardToPostServer();
+                GuardState.Value = (int)GuardMode.Down;
+            }
+
+            SyncGuardHealthFromDefense();
+            return true;
         }
 
         /// <summary>

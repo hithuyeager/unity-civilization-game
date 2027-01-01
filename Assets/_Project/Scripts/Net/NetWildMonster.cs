@@ -29,15 +29,18 @@ namespace Civilization.Net
         private const float BossLeashRange = 40f;
         private const float BossChaseSpeed = 6f;
         private const float GateDefenseRangeFromPost = 15f;
-        private const float GateDefenseAttackDamage = 15f;
-        private const float GateDefenseAttackInterval = 2f;
-        private const float GateDefenseAttackDistance = 3f;
+        private const float GateDefenseAttackDamage = 80f;
+        private const float GateDefenseAttackInterval = 3f;
+        private const float GateDefenseAttackDistance = 5f;
         private const float GateDefenseMoveSpeed = 6f;
         private const float GateDefenseFlightHeight = 4f;
-        private const float GateDefenseHealFractionPerSecond = 0.1f;
-        private const float GateDefenseHealDelaySeconds = 4f;
+        private const float GateDefenseHealFractionPerSecond = 0.05f;
+        private const float GateDefenseHealDelaySeconds = 10f;
         private const float GateGuardDownSeconds = 10f;
-        private const float GateBossDownSeconds = 20f;
+        private const float GateBossDownSeconds = 300f;
+        private const float GateDefenseBaseMaxHp = 500f;
+        private const float DogDefenderAttackDamage = 5f;
+        private const float DogDefenderAttackInterval = 1.5f;
 
         private enum BossState
         {
@@ -169,6 +172,8 @@ namespace Civilization.Net
         private float _windUpRemaining;
         private float _attackCooldownRemaining;
         private NetPlayerCombat _target;
+        private NetNpc _defenderGuardTarget;
+        private NetWildMonster _defenderDragonTarget;
         private HexGridManager _habitatGrid;
         private NetLandManager _landManager;
         private GateDefenseSession _gateDefenseSession;
@@ -299,6 +304,7 @@ namespace Civilization.Net
                 _isFleeing = false;
                 _isWindingUp = false;
                 _target = null;
+                ClearDefenderTarget();
                 Lost?.Invoke(this);
                 if (NetworkObject != null && NetworkObject.IsSpawned)
                 {
@@ -312,6 +318,7 @@ namespace Civilization.Net
             _isFleeing = false;
             _isWindingUp = false;
             _target = null;
+            ClearDefenderTarget();
             if (NetworkObject != null && NetworkObject.IsSpawned)
             {
                 NetworkObject.Despawn(true);
@@ -334,6 +341,7 @@ namespace Civilization.Net
             _isFleeing = false;
             _isWindingUp = false;
             _target = null;
+            ClearDefenderTarget();
             if (NetworkObject != null && NetworkObject.IsSpawned)
             {
                 NetworkObject.Despawn(true);
@@ -356,6 +364,7 @@ namespace Civilization.Net
             _isFleeing = false;
             _isWindingUp = false;
             _target = null;
+            ClearDefenderTarget();
             _bossAttackTimer = 0f;
             _bossState = BossState.Idle;
             if (NetworkObject != null && NetworkObject.IsSpawned)
@@ -831,6 +840,52 @@ namespace Civilization.Net
             }
         }
 
+        public void TakeDamageFromDefender(float amount, ulong killerClientId, NetNpc guard)
+        {
+            bool canRetaliate = CanRetaliateAgainstDefender(amount);
+            TakeDamage(amount, killerClientId);
+            if (canRetaliate && CanContinueDogRetaliation())
+            {
+                RegisterDefenderAttacker(guard, null);
+            }
+        }
+
+        public void TakeDamageFromDefender(float amount, ulong killerClientId, NetWildMonster gateDragon)
+        {
+            bool canRetaliate = CanRetaliateAgainstDefender(amount);
+            TakeDamage(amount, killerClientId);
+            if (canRetaliate && CanContinueDogRetaliation())
+            {
+                RegisterDefenderAttacker(null, gateDragon);
+            }
+        }
+
+        private bool CanRetaliateAgainstDefender(float amount)
+        {
+            return IsServer &&
+                   IsSpawned &&
+                   !_isDead &&
+                   !_isCaptured &&
+                   !_isFleeing &&
+                   amount > 0f &&
+                   !float.IsNaN(amount) &&
+                   !float.IsInfinity(amount) &&
+                   _configuredSpecies == MonsterSpecies.Dog &&
+                   !IsBoss &&
+                   !IsGateDisplay &&
+                   _hp.Value > 0f &&
+                   !IsBelowFleeThreshold();
+        }
+
+        private bool CanContinueDogRetaliation()
+        {
+            return !_isDead &&
+                   !_isFleeing &&
+                   _hp.Value > 0f &&
+                   _configuredSpecies == MonsterSpecies.Dog &&
+                   !IsBelowFleeThreshold();
+        }
+
         private bool IsBelowFleeThreshold()
         {
             return _configuredSpecies == MonsterSpecies.Dog &&
@@ -849,6 +904,7 @@ namespace Civilization.Net
             _isFleeing = false;
             _isWindingUp = false;
             _target = null;
+            ClearDefenderTarget();
             if (_configuredSpecies == MonsterSpecies.Horse)
             {
                 Lost?.Invoke(this);
@@ -1014,11 +1070,8 @@ namespace Civilization.Net
                 GateDefenseHealDelaySeconds,
                 GateGuardDownSeconds,
                 GateBossDownSeconds);
-            float baseMaxHp = _configuredBoss != null
-                ? _configuredBoss.MaxHp
-                : _configuredMaxHp;
             float scaledMaxHp = ClanCombatScaling.ScaleDefenderHealth(
-                baseMaxHp,
+                GateDefenseBaseMaxHp,
                 GetGateOwnerClanLevel());
             _gateDefenseSession.RegisterOrUpdateMaxHp(_gateDefenseHandle, scaledMaxHp);
             _gateDefenseMode = GateDefenseMode.Idle;
@@ -1031,11 +1084,8 @@ namespace Civilization.Net
                 return;
             }
 
-            float baseMaxHp = _configuredBoss != null
-                ? _configuredBoss.MaxHp
-                : _configuredMaxHp;
             float scaledMaxHp = ClanCombatScaling.ScaleDefenderHealth(
-                baseMaxHp,
+                GateDefenseBaseMaxHp,
                 GetGateOwnerClanLevel());
             _gateDefenseSession.SetMaxHp(_gateDefenseHandle, scaledMaxHp);
         }
@@ -1472,7 +1522,10 @@ namespace Civilization.Net
                     return false;
                 }
 
-                _gateTargetMonster.TakeDamage(attackDamage, _gateDefenseOwnerClientId.Value);
+                _gateTargetMonster.TakeDamageFromDefender(
+                    attackDamage,
+                    _gateDefenseOwnerClientId.Value,
+                    this);
                 return true;
             }
 
@@ -1603,6 +1656,11 @@ namespace Civilization.Net
                 _attackCooldownRemaining = Mathf.Max(0f, _attackCooldownRemaining - deltaTime);
             }
 
+            if (UpdateDefenderTarget() && UpdateDefenderCombat(deltaTime))
+            {
+                return true;
+            }
+
             if (_target != null && (!_target.IsSpawned || !_target.IsAlive))
             {
                 ClearTarget();
@@ -1692,6 +1750,197 @@ namespace Civilization.Net
             return true;
         }
 
+        private void RegisterDefenderAttacker(NetNpc guard, NetWildMonster gateDragon)
+        {
+            if (HasValidDefenderTargetWithin(_configuredGiveUpRange))
+            {
+                return;
+            }
+
+            _defenderGuardTarget = null;
+            _defenderDragonTarget = null;
+            if (IsGuardDefenderTargetValid(guard))
+            {
+                if (FlatDistance(transform.position, guard.transform.position) > _configuredChaseRange)
+                {
+                    return;
+                }
+
+                _defenderGuardTarget = guard;
+            }
+            else if (IsGateDragonDefenderTargetValid(gateDragon))
+            {
+                if (FlatDistance(transform.position, gateDragon.transform.position) > _configuredChaseRange)
+                {
+                    return;
+                }
+
+                _defenderDragonTarget = gateDragon;
+            }
+            else
+            {
+                return;
+            }
+
+            _target = null;
+            _isWindingUp = false;
+            _windUpRemaining = 0f;
+            _pauseTimer = 0f;
+            _targetPosition = transform.position;
+        }
+
+        private bool UpdateDefenderTarget()
+        {
+            if (!TryGetCurrentDefenderTargetPosition(out Vector3 position))
+            {
+                return false;
+            }
+
+            if (FlatDistance(transform.position, position) > _configuredGiveUpRange)
+            {
+                ClearDefenderTarget();
+                return false;
+            }
+
+            return true;
+        }
+
+        private bool UpdateDefenderCombat(float deltaTime)
+        {
+            if (!TryGetCurrentDefenderTargetPosition(out Vector3 defenderPosition))
+            {
+                ClearDefenderTarget();
+                return false;
+            }
+
+            float distance = FlatDistance(transform.position, defenderPosition);
+            FaceTarget(defenderPosition);
+
+            if (_isWindingUp)
+            {
+                _windUpRemaining -= deltaTime;
+                if (_windUpRemaining <= 0f)
+                {
+                    _isWindingUp = false;
+                    _windUpRemaining = 0f;
+                    _attackCooldownRemaining = Mathf.Max(
+                        0f,
+                        DogDefenderAttackInterval - _configuredWindUpSeconds);
+                    if (TryGetCurrentDefenderTargetPosition(out defenderPosition) &&
+                        FlatDistance(transform.position, defenderPosition) <= _configuredAttackRange)
+                    {
+                        ApplyDogAttackToDefender();
+                    }
+                }
+
+                return true;
+            }
+
+            if (_attackCooldownRemaining > 0f)
+            {
+                return true;
+            }
+
+            if (distance <= _configuredAttackRange)
+            {
+                _isWindingUp = true;
+                _windUpRemaining = _configuredWindUpSeconds;
+                return true;
+            }
+
+            Vector3 chaseTarget = ClampToPlayfield(defenderPosition);
+            chaseTarget.y = _groundY;
+            float speed = NetCombatRules.WildMoveSpeed * _configuredChaseSpeedMultiplier;
+            Vector3 nextPosition = Vector3.MoveTowards(
+                transform.position,
+                chaseTarget,
+                speed * deltaTime);
+            nextPosition.y = _groundY;
+            Vector3 displacement = nextPosition - transform.position;
+            transform.position = nextPosition;
+            if (displacement.sqrMagnitude > 0.000001f)
+            {
+                transform.rotation = Quaternion.LookRotation(displacement);
+            }
+
+            return true;
+        }
+
+        private void ApplyDogAttackToDefender()
+        {
+            if (_defenderGuardTarget != null)
+            {
+                _defenderGuardTarget.ServerApplyDogDamage(DogDefenderAttackDamage);
+                return;
+            }
+
+            if (_defenderDragonTarget != null)
+            {
+                _defenderDragonTarget.TakeDamage(DogDefenderAttackDamage, 0UL);
+            }
+        }
+
+        private bool TryGetCurrentDefenderTargetPosition(out Vector3 position)
+        {
+            if (_defenderGuardTarget != null)
+            {
+                if (!IsGuardDefenderTargetValid(_defenderGuardTarget))
+                {
+                    _defenderGuardTarget = null;
+                }
+                else
+                {
+                    position = _defenderGuardTarget.transform.position;
+                    return true;
+                }
+            }
+
+            if (_defenderDragonTarget != null)
+            {
+                if (!IsGateDragonDefenderTargetValid(_defenderDragonTarget))
+                {
+                    _defenderDragonTarget = null;
+                }
+                else
+                {
+                    position = _defenderDragonTarget.transform.position;
+                    return true;
+                }
+            }
+
+            position = default;
+            return false;
+        }
+
+        private bool HasValidDefenderTargetWithin(float maxDistance)
+        {
+            return TryGetCurrentDefenderTargetPosition(out Vector3 position) &&
+                   FlatDistance(transform.position, position) <= Mathf.Max(0f, maxDistance);
+        }
+
+        private static bool IsGuardDefenderTargetValid(NetNpc guard)
+        {
+            return guard != null && guard.ServerCanBeTargetedByDog();
+        }
+
+        private bool IsGateDragonDefenderTargetValid(NetWildMonster gateDragon)
+        {
+            return gateDragon != null &&
+                   !ReferenceEquals(gateDragon, this) &&
+                   gateDragon.IsServer &&
+                   gateDragon.IsSpawned &&
+                   gateDragon.IsAlive &&
+                   gateDragon.IsGateDefender;
+        }
+
+        private void ClearDefenderTarget()
+        {
+            _defenderGuardTarget = null;
+            _defenderDragonTarget = null;
+            _isWindingUp = false;
+            _windUpRemaining = 0f;
+        }
+
         private NetPlayerCombat FindNearestLivingPlayer(float maxDistance, out float nearestDistance)
         {
             NetPlayerCombat nearest = null;
@@ -1726,6 +1975,7 @@ namespace Civilization.Net
             _isWindingUp = false;
             _windUpRemaining = 0f;
             _target = null;
+            ClearDefenderTarget();
             _isFleeing = true;
             _fleeTimer = NetCombatRules.FleeDuration;
 
