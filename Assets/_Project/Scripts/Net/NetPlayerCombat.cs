@@ -44,11 +44,15 @@ namespace Civilization.Net
         private const string DragonBossId = Civilization.Monsters.BossIds.Dragon;
         private const float DragonFlightDurationSeconds = 60f;
         private const float DragonLowEnergyWarningThreshold = 0.25f;
+        private const float DragonLowHealthWarningThreshold = 0.25f;
         private const float DragonDepletedLockoutSeconds = 10f;
         private const float DragonLandingRechargePerSecond = 0.10f;
         private const float DragonShotEnergyCost = 0.15f;
         private const float DragonShotCooldownSeconds = 2f;
         private const float DragonEnergyEpsilon = 0.0001f;
+        private const float DragonDefaultMaxHp = 200f;
+        private const float DragonHealDurationSeconds = 90f;
+        private const float DragonHpEpsilon = 0.0001f;
         private const float DragonFireRange = 18f;
         private const float DragonFireDamage = 25f;
         private const int DragonFireOverlapBufferSize = 64;
@@ -72,6 +76,12 @@ namespace Civilization.Net
         private static readonly Vector3 CalledDragonVisualOffset = new Vector3(0f, -0.35f, 0f);
         private static readonly Color DragonVisualColor = new Color(0.62f, 0.14f, 0.1f);
         private static readonly Color DragonFireVisualColor = new Color(1f, 0.45f, 0.1f, 1f);
+        private static readonly Color DragonHpBarColor = new Color(0.78f, 0.18f, 0.16f);
+        private static readonly Color DragonEnergyBarColor = new Color(0.58f, 0.28f, 0.78f);
+        private static readonly Color DragonLowBarColor = new Color(0.92f, 0.48f, 0.12f);
+        private static readonly Color DragonLowTextColor = new Color(1f, 0.82f, 0.25f);
+        private static readonly Color DragonBarBackgroundColor = new Color(0.12f, 0.12f, 0.12f, 0.9f);
+        private static readonly Color DragonPanelBackgroundColor = new Color(0.05f, 0.05f, 0.05f, 0.72f);
 #if UNITY_EDITOR || DEVELOPMENT_BUILD
         private const int TestSpawnDog = 1;
         private const int TestSpawnBird = 2;
@@ -155,6 +165,12 @@ namespace Civilization.Net
         private GateFrame _rememberedGateBossFrame;
         private readonly Collider[] _gateObstacleResults = new Collider[128];
         private GUIStyle _helpMessageStyle;
+        private GUIStyle _dragonBarLabelStyle;
+        private GUIStyle _dragonStatusStyle;
+        private GUIStyle _dragonRecoveryStyle;
+        private float _dragonHpDisplay;
+        private float _dragonEnergyDisplay;
+        private bool _dragonHudInitialized;
 
         private readonly NetworkVariable<float> _health = new NetworkVariable<float>(
             NetCombatRules.MaxHealth,
@@ -188,6 +204,16 @@ namespace Civilization.Net
 
         private readonly NetworkVariable<float> _dragonEnergy = new NetworkVariable<float>(
             1f,
+            NetworkVariableReadPermission.Everyone,
+            NetworkVariableWritePermission.Server);
+
+        private readonly NetworkVariable<float> _dragonHp = new NetworkVariable<float>(
+            DragonDefaultMaxHp,
+            NetworkVariableReadPermission.Everyone,
+            NetworkVariableWritePermission.Server);
+
+        private readonly NetworkVariable<float> _dragonMaxHp = new NetworkVariable<float>(
+            DragonDefaultMaxHp,
             NetworkVariableReadPermission.Everyone,
             NetworkVariableWritePermission.Server);
 
@@ -265,6 +291,8 @@ namespace Civilization.Net
         public bool IsAlive => _health.Value > 0f;
         public bool IsMounted => _isMounted.Value;
         public bool IsDragonActive => (DragonFlightPhase)_dragonPhase.Value != DragonFlightPhase.Stored;
+        public float DragonHealth => _dragonHp.Value;
+        public float DragonMaxHealth => _dragonMaxHp.Value;
         public bool IsDragonMounted
         {
             get
@@ -339,6 +367,8 @@ namespace Civilization.Net
             DestroyGateBossDisplay();
             _hasRememberedGateBossFrame = false;
             _isMounted.Value = false;
+            _dragonMaxHp.Value = ResolveDragonMaxHp();
+            _dragonHp.Value = _dragonMaxHp.Value;
             _dragonSession.ResetToStoredFull();
             _dragonEnergy.Value = _dragonSession.Energy;
             _dragonCalledPosition.Value = default;
@@ -562,6 +592,8 @@ namespace Civilization.Net
             {
                 return;
             }
+
+            UpdateDragonHudSmoothing(Time.deltaTime);
 
             Keyboard keyboard = Keyboard.current;
             if (keyboard == null)
@@ -1137,6 +1169,13 @@ namespace Civilization.Net
                 return false;
             }
 
+            if (IsDragonRecovering())
+            {
+                ShowCaptureMessageRpc(
+                    $"Dragon is recovering ({GetDragonRecoverySecondsRemaining():0.0}s until full)");
+                return false;
+            }
+
             if (!IsAlive)
             {
                 ShowCaptureMessageRpc("Cannot call Dragon while dead");
@@ -1277,6 +1316,7 @@ namespace Civilization.Net
 
             _dragonSession.Tick(Time.deltaTime);
             SyncDragonEnergyFromSession();
+            TickDragonHealth(Time.deltaTime);
             ServerSetDragonPhase(_dragonSession.Phase);
             if (!_hasDragonMapBounds)
             {
@@ -1292,6 +1332,66 @@ namespace Civilization.Net
             }
 
             _dragonEnergy.Value = _dragonSession.Energy;
+        }
+
+        private float ResolveDragonMaxHp()
+        {
+            NetCombatSpawner spawner = FindAnyObjectByType<NetCombatSpawner>();
+            if (spawner != null &&
+                spawner.TryGetDefinition(
+                    DragonBossId,
+                    out Civilization.Monsters.BossDefinition definition) &&
+                definition != null &&
+                definition.MaxHp > 0f &&
+                !float.IsNaN(definition.MaxHp) &&
+                !float.IsInfinity(definition.MaxHp))
+            {
+                return definition.MaxHp;
+            }
+
+            return DragonDefaultMaxHp;
+        }
+
+        private bool IsDragonRecovering()
+        {
+            return _dragonMaxHp.Value > 0f &&
+                   _dragonHp.Value < _dragonMaxHp.Value - DragonHpEpsilon;
+        }
+
+        private float GetDragonRecoverySecondsRemaining()
+        {
+            float maxHp = Mathf.Max(0.01f, _dragonMaxHp.Value);
+            float missingHp = Mathf.Max(0f, maxHp - _dragonHp.Value);
+            return DragonHealDurationSeconds * missingHp / maxHp;
+        }
+
+        private void TickDragonHealth(float deltaTime)
+        {
+            if (!IsServer || _dragonSession == null ||
+                !(deltaTime > 0f) || float.IsNaN(deltaTime) || float.IsInfinity(deltaTime))
+            {
+                return;
+            }
+
+            if (_dragonSession.Phase != DragonFlightPhase.Stored)
+            {
+                return;
+            }
+
+            float maxHp = Mathf.Max(0.01f, _dragonMaxHp.Value);
+            float currentHp = _dragonHp.Value;
+            if (currentHp >= maxHp - DragonHpEpsilon)
+            {
+                if (currentHp < maxHp)
+                {
+                    _dragonHp.Value = maxHp;
+                }
+
+                return;
+            }
+
+            float healPerSecond = maxHp / DragonHealDurationSeconds;
+            _dragonHp.Value = Mathf.Min(maxHp, currentHp + healPerSecond * deltaTime);
         }
 
         private void ServerCleanupDragonPreserveTimers()
@@ -2428,11 +2528,68 @@ namespace Civilization.Net
             }
 
             CancelTeleportCast();
+            if (_dragonSession != null &&
+                _dragonSession.Phase == DragonFlightPhase.MountedGrounded &&
+                _dragonHp.Value > 0f)
+            {
+                ApplyDragonDamage(amount);
+                return;
+            }
+
             _health.Value = Mathf.Max(0f, _health.Value - amount);
             if (_health.Value <= 0f)
             {
                 RespawnAtHouse();
             }
+        }
+
+        private void ApplyDragonDamage(float amount)
+        {
+            if (!IsServer || !IsSpawned || _dragonSession == null || amount <= 0f ||
+                float.IsNaN(amount) || float.IsInfinity(amount))
+            {
+                return;
+            }
+
+            if (_dragonHp.Value <= 0f)
+            {
+                return;
+            }
+
+            _dragonHp.Value = Mathf.Max(0f, _dragonHp.Value - amount);
+            if (_dragonHp.Value <= 0f)
+            {
+                ServerHandleDragonDefeat();
+            }
+        }
+
+        private void ServerHandleDragonDefeat()
+        {
+            if (!IsServer || !IsSpawned || _dragonSession == null)
+            {
+                return;
+            }
+
+            _dragonHp.Value = 0f;
+            bool dismounted = false;
+            if (_dragonSession.Phase == DragonFlightPhase.MountedGrounded)
+            {
+                dismounted = ServerTryDismountDragon();
+            }
+
+            if (!dismounted)
+            {
+                Vector3 fallbackPosition = transform.position;
+                if (TryResolveDragonSafeGround(transform.position, out Vector3 safePosition))
+                {
+                    fallbackPosition = safePosition;
+                }
+
+                ServerMovePlayerToPosition(fallbackPosition);
+            }
+
+            ServerCleanupDragonPreserveTimers();
+            ShowCaptureMessageRpc("Dragon is down - stored for recovery");
         }
 
         private NetWildMonster FindNearestLivingMonster()
@@ -2934,6 +3091,7 @@ namespace Civilization.Net
                 lineY += rowHeight;
             }
 
+            DrawDragonHud();
             DrawGatePanel();
 
             if (!_showHelpPanel)
@@ -3035,7 +3193,7 @@ namespace Civilization.Net
                 ? $"{guardHealthTotal:0}/{guardMaxHealthTotal:0}"
                 : "None";
             float panelHeight = 24f + 22f + HelpKeyLines.Length * panelRowHeight + 10f + 22f +
-                                14 * panelRowHeight + (showLastAction ? 40f : 0f) + 8f;
+                                13 * panelRowHeight + (showLastAction ? 40f : 0f) + 8f;
             float panelX = x - panelWidth - 10f;
             float panelY = 20f;
             GUI.Box(new Rect(panelX, panelY, panelWidth, panelHeight), "Help & Status");
@@ -3060,10 +3218,6 @@ namespace Civilization.Net
             GUI.Label(
                 new Rect(panelX + 10f, panelLineY, panelWidth - 20f, panelRowHeight),
                 $"Energy: {_energy.Value:0}/{MaxEnergy:0}");
-            panelLineY += panelRowHeight;
-            GUI.Label(
-                new Rect(panelX + 10f, panelLineY, panelWidth - 20f, panelRowHeight),
-                $"Dragon energy: {_dragonEnergy.Value * 100f:0}%");
             panelLineY += panelRowHeight;
             GUI.Label(
                 new Rect(panelX + 10f, panelLineY, panelWidth - 20f, panelRowHeight),
@@ -3121,6 +3275,288 @@ namespace Civilization.Net
                     _lastActionMessage,
                     _helpMessageStyle);
             }
+        }
+
+        private void UpdateDragonHudSmoothing(float deltaTime)
+        {
+            float maxHp = Mathf.Max(0.01f, _dragonMaxHp.Value);
+            float targetHp = Mathf.Clamp(_dragonHp.Value, 0f, maxHp);
+            float targetEnergy = Mathf.Clamp01(_dragonEnergy.Value);
+            if (!_dragonHudInitialized || !IsDragonMounted || !(deltaTime > 0f))
+            {
+                _dragonHpDisplay = targetHp;
+                _dragonEnergyDisplay = targetEnergy;
+                _dragonHudInitialized = true;
+                return;
+            }
+
+            float blend = 1f - Mathf.Exp(-14f * deltaTime);
+            _dragonHpDisplay = Mathf.Lerp(_dragonHpDisplay, targetHp, blend);
+            _dragonEnergyDisplay = Mathf.Lerp(_dragonEnergyDisplay, targetEnergy, blend);
+            if (Mathf.Abs(_dragonHpDisplay - targetHp) < 0.01f)
+            {
+                _dragonHpDisplay = targetHp;
+            }
+
+            if (Mathf.Abs(_dragonEnergyDisplay - targetEnergy) < 0.0005f)
+            {
+                _dragonEnergyDisplay = targetEnergy;
+            }
+        }
+
+        private static float GetDragonHudScale()
+        {
+            float scale = Mathf.Min(Screen.width / 1920f, Screen.height / 1080f);
+            return Mathf.Clamp(scale, 0.55f, 2f);
+        }
+
+        private GUIStyle GetDragonBarLabelStyle(float scale)
+        {
+            if (_dragonBarLabelStyle == null)
+            {
+                _dragonBarLabelStyle = new GUIStyle(GUI.skin.label);
+            }
+
+            _dragonBarLabelStyle.fontSize = Mathf.Max(12, Mathf.RoundToInt(20f * scale));
+            _dragonBarLabelStyle.fontStyle = FontStyle.Bold;
+            _dragonBarLabelStyle.alignment = TextAnchor.MiddleCenter;
+            _dragonBarLabelStyle.wordWrap = false;
+            _dragonBarLabelStyle.normal.textColor = Color.white;
+            return _dragonBarLabelStyle;
+        }
+
+        private GUIStyle GetDragonStatusStyle(float scale, Color color)
+        {
+            if (_dragonStatusStyle == null)
+            {
+                _dragonStatusStyle = new GUIStyle(GUI.skin.label);
+            }
+
+            _dragonStatusStyle.fontSize = Mathf.Max(11, Mathf.RoundToInt(17f * scale));
+            _dragonStatusStyle.fontStyle = FontStyle.Bold;
+            _dragonStatusStyle.alignment = TextAnchor.MiddleCenter;
+            _dragonStatusStyle.wordWrap = false;
+            _dragonStatusStyle.normal.textColor = color;
+            return _dragonStatusStyle;
+        }
+
+        private GUIStyle GetDragonRecoveryStyle(float scale, Color color)
+        {
+            if (_dragonRecoveryStyle == null)
+            {
+                _dragonRecoveryStyle = new GUIStyle(GUI.skin.label);
+            }
+
+            _dragonRecoveryStyle.fontSize = Mathf.Max(11, Mathf.RoundToInt(17f * scale));
+            _dragonRecoveryStyle.fontStyle = FontStyle.Bold;
+            _dragonRecoveryStyle.alignment = TextAnchor.MiddleCenter;
+            _dragonRecoveryStyle.wordWrap = false;
+            _dragonRecoveryStyle.normal.textColor = color;
+            return _dragonRecoveryStyle;
+        }
+
+        private void DrawDragonHud()
+        {
+            if (!IsSpawned || !IsOwner)
+            {
+                return;
+            }
+
+            DragonFlightPhase phase = (DragonFlightPhase)_dragonPhase.Value;
+            if (phase == DragonFlightPhase.Stored)
+            {
+                DrawDragonStoredRecoveryHud();
+                return;
+            }
+
+            if (!IsDragonMounted)
+            {
+                return;
+            }
+
+            float scale = GetDragonHudScale();
+            float maxHp = Mathf.Max(0.01f, _dragonMaxHp.Value);
+            float currentHp = Mathf.Clamp(_dragonHp.Value, 0f, maxHp);
+            float currentEnergy = Mathf.Clamp01(_dragonEnergy.Value);
+            float hpRatio = Mathf.Clamp01(_dragonHpDisplay / maxHp);
+            float energyRatio = Mathf.Clamp01(_dragonEnergyDisplay);
+            bool hpLow = currentHp > DragonHpEpsilon &&
+                         currentHp / maxHp <= DragonLowHealthWarningThreshold;
+            bool energyLow = currentEnergy <= DragonLowEnergyWarningThreshold;
+
+            float barHeight = 34f * scale;
+            float gap = 10f * scale;
+            float padding = 14f * scale;
+            float statusHeight = 24f * scale;
+            float panelWidth = Mathf.Min(640f * scale, Screen.width - 40f * scale);
+            float panelHeight = padding * 2f + barHeight * 2f + gap + statusHeight;
+            Rect panel = new Rect(
+                (Screen.width - panelWidth) * 0.5f,
+                Screen.height - 24f * scale - panelHeight,
+                panelWidth,
+                panelHeight);
+
+            Color previousColor = GUI.color;
+            GUI.color = DragonPanelBackgroundColor;
+            GUI.DrawTexture(panel, Texture2D.whiteTexture);
+            GUI.color = previousColor;
+
+            GUIStyle barLabelStyle = GetDragonBarLabelStyle(scale);
+            Rect hpRect = new Rect(
+                panel.x + padding,
+                panel.y + padding,
+                panel.width - padding * 2f,
+                barHeight);
+            Rect energyRect = new Rect(
+                hpRect.x,
+                hpRect.yMax + gap,
+                hpRect.width,
+                barHeight);
+            string hpLabel =
+                $"Dragon HP: {Mathf.RoundToInt(_dragonHpDisplay):0} / {Mathf.RoundToInt(maxHp):0}";
+            string energyLabel =
+                $"Dragon Flight Energy: {Mathf.RoundToInt(_dragonEnergyDisplay * 100f):0}%";
+            DrawDragonBar(
+                hpRect,
+                hpRatio,
+                hpLow ? DragonLowBarColor : DragonHpBarColor,
+                hpLabel,
+                barLabelStyle);
+            DrawDragonBar(
+                energyRect,
+                energyRatio,
+                energyLow ? DragonLowBarColor : DragonEnergyBarColor,
+                energyLabel,
+                barLabelStyle);
+
+            string statusText;
+            bool warning = false;
+            if (phase == DragonFlightPhase.ForcedGlide)
+            {
+                statusText = "FORCED GLIDE - LAND NOW (FIRE DISABLED)";
+                warning = true;
+            }
+            else if (currentHp <= DragonHpEpsilon)
+            {
+                statusText = "DRAGON KNOCKED DOWN";
+                warning = true;
+            }
+            else if (phase == DragonFlightPhase.MountedGrounded &&
+                     currentEnergy <= DragonEnergyEpsilon)
+            {
+                statusText = "RESTING - ENERGY DEPLETED, WAIT FOR RECOVERY";
+                warning = true;
+            }
+            else if (hpLow && energyLow)
+            {
+                statusText = "LOW DRAGON HP & LOW FLIGHT ENERGY";
+                warning = true;
+            }
+            else if (hpLow)
+            {
+                statusText = "LOW DRAGON HP";
+                warning = true;
+            }
+            else if (energyLow)
+            {
+                statusText = phase == DragonFlightPhase.MountedGrounded
+                    ? "LOW FLIGHT ENERGY - GROUNDED RECHARGE"
+                    : "LOW FLIGHT ENERGY - LAND SOON";
+                warning = true;
+            }
+            else if (phase == DragonFlightPhase.MountedGrounded)
+            {
+                statusText = "LANDED - SPACE TAKE OFF, Z DISMOUNT";
+            }
+            else
+            {
+                statusText = "FLYING - SPACE ASCEND, LEFTCTRL DESCEND, J FIRE";
+            }
+
+            Rect statusRect = new Rect(
+                panel.x + padding,
+                energyRect.yMax + gap * 0.5f,
+                panel.width - padding * 2f,
+                statusHeight);
+            GUI.Label(
+                statusRect,
+                statusText,
+                GetDragonStatusStyle(scale, warning ? DragonLowTextColor : Color.white));
+        }
+
+        private void DrawDragonStoredRecoveryHud()
+        {
+            float maxHp = Mathf.Max(0.01f, _dragonMaxHp.Value);
+            float hp = Mathf.Clamp(_dragonHp.Value, 0f, maxHp);
+            float energy = Mathf.Clamp01(_dragonEnergy.Value);
+            bool hpRecovering = hp < maxHp - DragonHpEpsilon;
+            bool energyRecovering = energy < 1f - DragonEnergyEpsilon;
+            if (!hpRecovering && !energyRecovering)
+            {
+                return;
+            }
+
+            float hpSeconds = hpRecovering
+                ? DragonHealDurationSeconds * (maxHp - hp) / maxHp
+                : 0f;
+            float energySeconds = energyRecovering
+                ? energy <= DragonEnergyEpsilon
+                    ? DragonDepletedLockoutSeconds
+                    : (1f - energy) / Mathf.Max(0.0001f, DragonLandingRechargePerSecond)
+                : 0f;
+            float secondsLeft = Mathf.Max(hpSeconds, energySeconds);
+            bool knockedDown = hp <= DragonHpEpsilon;
+            string state = knockedDown
+                ? "Dragon knocked down"
+                : energy <= DragonEnergyEpsilon
+                    ? "Dragon resting"
+                    : "Dragon recovering";
+            string text = $"{state} - {Mathf.Max(0, Mathf.CeilToInt(secondsLeft))}s until ready";
+            float scale = GetDragonHudScale();
+            GUIStyle style = GetDragonRecoveryStyle(
+                scale,
+                knockedDown || energy <= DragonEnergyEpsilon ? DragonLowTextColor : Color.white);
+            Vector2 textSize = style.CalcSize(new GUIContent(text));
+            float paddingX = 14f * scale;
+            float paddingY = 6f * scale;
+            float width = Mathf.Min(
+                Screen.width - 20f * scale,
+                textSize.x + paddingX * 2f);
+            float height = textSize.y + paddingY * 2f;
+            Rect background = new Rect(
+                (Screen.width - width) * 0.5f,
+                Screen.height - 24f * scale - height,
+                width,
+                height);
+
+            Color previousColor = GUI.color;
+            GUI.color = DragonPanelBackgroundColor;
+            GUI.DrawTexture(background, Texture2D.whiteTexture);
+            GUI.color = previousColor;
+            GUI.Label(background, text, style);
+        }
+
+        private static void DrawDragonBar(
+            Rect rect,
+            float ratio,
+            Color fillColor,
+            string label,
+            GUIStyle labelStyle)
+        {
+            Color previousColor = GUI.color;
+            GUI.color = DragonBarBackgroundColor;
+            GUI.DrawTexture(rect, Texture2D.whiteTexture);
+            GUI.color = fillColor;
+            float fillWidth = rect.width * Mathf.Clamp01(ratio);
+            if (fillWidth > 0f)
+            {
+                GUI.DrawTexture(
+                    new Rect(rect.x, rect.y, fillWidth, rect.height),
+                    Texture2D.whiteTexture);
+            }
+
+            GUI.color = previousColor;
+            GUI.Label(rect, label, labelStyle);
         }
 
         private void DrawGatePanel()
