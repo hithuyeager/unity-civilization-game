@@ -27,6 +27,13 @@ namespace Civilization.Player
         private const float NetworkMountedMoveSpeed = 14f;
         private const float NetworkMountedJumpHeight = 3.5f;
         private const float NetworkDragonGroundMoveSpeed = 10f;
+        private const float NetworkDragonFlightMoveSpeed = 14f;
+        private const float NetworkDragonAscendSpeed = 7f;
+        private const float NetworkDragonDescendSpeed = 7f;
+        private const float NetworkDragonForcedGlideDescentSpeed = 6f;
+        private const float NetworkDragonTakeoffLiftSpeed = 4f;
+        private const float NetworkDragonMaxFlightAltitude = 30f;
+        private const float NetworkDragonLandingTriggerHeight = 0.35f;
         private const float NetworkDragonTurnSpeed = 12f;
         private const float NetworkDragonGravity = -20f;
         private const float NetworkDragonMapBoundaryPadding = 6f;
@@ -65,6 +72,9 @@ namespace Civilization.Player
         private bool _networkMountedControl;
         private bool _networkDragonActive;
         private bool _networkDragonMounted;
+        private DragonFlightPhase _networkDragonPhase = DragonFlightPhase.Stored;
+        private float _networkDragonFlightLiftVelocity;
+        private float _networkDragonLandingRetryTimer;
         private Bounds _dragonMapBounds;
         private bool _hasDragonMapBounds;
         private HexGridManager _dragonGridManager;
@@ -113,20 +123,40 @@ namespace Civilization.Player
         }
 
         /// <summary>
-        /// Applies the server-replicated Dragon call and mount state to movement rules.
+        /// Applies the server-replicated Dragon call, mount and flight state to movement rules.
         /// </summary>
-        public void SetNetworkDragonState(bool active, bool mounted)
+        public void SetNetworkDragonState(bool active, bool mounted, DragonFlightPhase phase)
         {
+            DragonFlightPhase previousPhase = _networkDragonPhase;
             bool wasMounted = _networkDragonMounted;
             _networkDragonActive = active;
             _networkDragonMounted = active && mounted;
+            _networkDragonPhase = active ? phase : DragonFlightPhase.Stored;
             if (_networkDragonMounted != wasMounted)
             {
                 _verticalVelocity = 0f;
+                _networkDragonFlightLiftVelocity = 0f;
+                _networkDragonLandingRetryTimer = 0f;
                 if (_networkDragonMounted)
                 {
                     _dodgeRemaining = 0f;
                 }
+            }
+
+            if (_networkDragonMounted &&
+                _networkDragonPhase == DragonFlightPhase.Flying &&
+                previousPhase == DragonFlightPhase.MountedGrounded)
+            {
+                _networkDragonFlightLiftVelocity = NetworkDragonTakeoffLiftSpeed;
+                _verticalVelocity = _networkDragonFlightLiftVelocity;
+            }
+
+            if (_networkDragonPhase == DragonFlightPhase.MountedGrounded &&
+                previousPhase != DragonFlightPhase.MountedGrounded)
+            {
+                _verticalVelocity = 0f;
+                _networkDragonFlightLiftVelocity = 0f;
+                _networkDragonLandingRetryTimer = 0f;
             }
         }
 
@@ -160,7 +190,15 @@ namespace Civilization.Player
         /// <summary>
         /// Gets whether the player is airborne while mounted on the Dragon.
         /// </summary>
-        public bool IsDragonAirborne => _dragonController != null && _dragonController.IsAirborne;
+        public bool IsDragonAirborne =>
+            (_dragonController != null && _dragonController.IsAirborne) ||
+            _networkDragonPhase == DragonFlightPhase.Flying ||
+            _networkDragonPhase == DragonFlightPhase.ForcedGlide;
+
+        /// <summary>
+        /// Raised on the owning client when the networked Dragon is close enough to request landing.
+        /// </summary>
+        public event Action NetworkDragonLandingRequested;
 
         public bool CanMountHorse =>
             !_isMounted &&
@@ -267,7 +305,19 @@ namespace Civilization.Player
                     return;
                 }
 
-                UpdateNetworkDragonGroundedMovement();
+                switch (_networkDragonPhase)
+                {
+                    case DragonFlightPhase.Flying:
+                        UpdateNetworkDragonFlyingMovement();
+                        break;
+                    case DragonFlightPhase.ForcedGlide:
+                        UpdateNetworkDragonForcedGlideMovement();
+                        break;
+                    default:
+                        UpdateNetworkDragonGroundedMovement();
+                        break;
+                }
+
                 AdvanceHomeTeleportCast();
                 state.Position = transform.position;
                 return;
@@ -591,6 +641,161 @@ namespace Civilization.Player
             }
 
             ClampNetworkDragonToMapBounds();
+        }
+
+        private void UpdateNetworkDragonFlyingMovement()
+        {
+            float deltaTime = Time.deltaTime;
+            if (deltaTime <= 0f)
+            {
+                return;
+            }
+
+            Keyboard keyboard = Keyboard.current;
+            Vector3 moveDirection = ReadNetworkDragonCameraRelativeMoveInput();
+            if (moveDirection.sqrMagnitude > 0.0001f)
+            {
+                Quaternion targetRotation = Quaternion.LookRotation(moveDirection);
+                transform.rotation = Quaternion.Slerp(
+                    transform.rotation,
+                    targetRotation,
+                    Mathf.Clamp01(NetworkDragonTurnSpeed * deltaTime));
+            }
+
+            float verticalVelocity;
+            if (keyboard != null && keyboard.spaceKey.isPressed)
+            {
+                verticalVelocity = NetworkDragonAscendSpeed;
+                _networkDragonFlightLiftVelocity = 0f;
+            }
+            else if (keyboard != null && keyboard.leftCtrlKey.isPressed)
+            {
+                verticalVelocity = -NetworkDragonDescendSpeed;
+                _networkDragonFlightLiftVelocity = 0f;
+            }
+            else if (_networkDragonFlightLiftVelocity > 0f)
+            {
+                _networkDragonFlightLiftVelocity = Mathf.MoveTowards(
+                    _networkDragonFlightLiftVelocity,
+                    0f,
+                    12f * deltaTime);
+                verticalVelocity = _networkDragonFlightLiftVelocity;
+            }
+            else
+            {
+                verticalVelocity = 0f;
+            }
+
+            Vector3 velocity = moveDirection * NetworkDragonFlightMoveSpeed;
+            velocity.y = verticalVelocity;
+            MoveNetworkDragonCharacter(velocity * deltaTime);
+            ClampNetworkDragonFlightPosition();
+
+            if (verticalVelocity < 0f && IsNetworkDragonCloseToLandingSurface())
+            {
+                NetworkDragonLandingRequested?.Invoke();
+            }
+        }
+
+        private void UpdateNetworkDragonForcedGlideMovement()
+        {
+            float deltaTime = Time.deltaTime;
+            if (deltaTime <= 0f)
+            {
+                return;
+            }
+
+            Vector3 moveDirection = ReadNetworkDragonCameraRelativeMoveInput();
+            if (moveDirection.sqrMagnitude > 0.0001f)
+            {
+                Quaternion targetRotation = Quaternion.LookRotation(moveDirection);
+                transform.rotation = Quaternion.Slerp(
+                    transform.rotation,
+                    targetRotation,
+                    Mathf.Clamp01(NetworkDragonTurnSpeed * deltaTime));
+            }
+
+            Vector3 velocity = moveDirection * (NetworkDragonFlightMoveSpeed * 0.85f);
+            velocity.y = -Mathf.Max(0.01f, NetworkDragonForcedGlideDescentSpeed);
+            MoveNetworkDragonCharacter(velocity * deltaTime);
+            ClampNetworkDragonFlightPosition();
+
+            if (IsNetworkDragonCloseToLandingSurface())
+            {
+                _networkDragonLandingRetryTimer -= deltaTime;
+                if (_networkDragonLandingRetryTimer <= 0f)
+                {
+                    NetworkDragonLandingRequested?.Invoke();
+                    _networkDragonLandingRetryTimer = 0.25f;
+                }
+            }
+        }
+
+        private void MoveNetworkDragonCharacter(Vector3 displacement)
+        {
+            if (_controller != null && _controller.enabled)
+            {
+                _controller.Move(displacement);
+            }
+            else
+            {
+                transform.position += displacement;
+            }
+        }
+
+        private void ClampNetworkDragonFlightPosition()
+        {
+            ClampNetworkDragonToMapBounds();
+
+            float maxY = GetNetworkDragonMaxFlightTransformY();
+            if (transform.position.y > maxY)
+            {
+                MoveNetworkDragonToPosition(new Vector3(transform.position.x, maxY, transform.position.z));
+                if (_networkDragonFlightLiftVelocity > 0f)
+                {
+                    _networkDragonFlightLiftVelocity = 0f;
+                }
+            }
+        }
+
+        private float GetNetworkDragonGroundReferenceY()
+        {
+            if (_hasDragonMapBounds)
+            {
+                return _dragonMapBounds.max.y;
+            }
+
+            if (_dragonGridManager == null)
+            {
+                _dragonGridManager = FindAnyObjectByType<HexGridManager>();
+            }
+
+            return _dragonGridManager != null ? HexGridManager.RegionGroundY : 0f;
+        }
+
+        private float GetNetworkDragonGroundedTransformY()
+        {
+            if (_controller != null)
+            {
+                return GetNetworkDragonGroundReferenceY() +
+                       _controller.height * 0.5f -
+                       _controller.center.y;
+            }
+
+            return GetNetworkDragonGroundReferenceY() + 0.5f;
+        }
+
+        private float GetNetworkDragonMaxFlightTransformY()
+        {
+            return GetNetworkDragonGroundedTransformY() +
+                   Mathf.Max(0f, NetworkDragonMaxFlightAltitude);
+        }
+
+        private bool IsNetworkDragonCloseToLandingSurface()
+        {
+            return transform.position.y <=
+                   GetNetworkDragonGroundedTransformY() +
+                   Mathf.Max(0f, NetworkDragonLandingTriggerHeight);
         }
 
         private Vector3 ReadNetworkDragonCameraRelativeMoveInput()

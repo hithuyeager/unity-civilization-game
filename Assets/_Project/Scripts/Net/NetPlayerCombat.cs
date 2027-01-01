@@ -48,6 +48,11 @@ namespace Civilization.Net
         private const float DragonLandingRechargePerSecond = 0.10f;
         private const float DragonShotEnergyCost = 0.15f;
         private const float DragonShotCooldownSeconds = 2f;
+        private const float DragonEnergyEpsilon = 0.0001f;
+        private const float DragonFireRange = 18f;
+        private const float DragonFireDamage = 25f;
+        private const int DragonFireOverlapBufferSize = 64;
+        private const float DragonFireVisualDuration = 0.18f;
         private const float DragonCallDistance = 3f;
         private const float DragonDismountSideOffset = 1.8f;
         private const string DragonMapPlaneName = "Plane (1)";
@@ -66,6 +71,7 @@ namespace Civilization.Net
         private static readonly Vector3 MountedDragonVisualScale = new Vector3(2.4f, 1f, 3.2f);
         private static readonly Vector3 CalledDragonVisualOffset = new Vector3(0f, -0.35f, 0f);
         private static readonly Color DragonVisualColor = new Color(0.62f, 0.14f, 0.1f);
+        private static readonly Color DragonFireVisualColor = new Color(1f, 0.45f, 0.1f, 1f);
 #if UNITY_EDITOR || DEVELOPMENT_BUILD
         private const int TestSpawnDog = 1;
         private const int TestSpawnBird = 2;
@@ -92,6 +98,9 @@ namespace Civilization.Net
             "V - Mount / Dismount horse",
             "X - Call / Dismiss Dragon",
             "Z - Mount / Dismount Dragon",
+            "Space - Take off / ascend on Dragon",
+            "LeftCtrl - Descend on Dragon",
+            "J - Dragon fire while mounted",
             "L - Buy standing hex",
             "R - Repair nearest wall",
             "U - Upgrade clan",
@@ -177,6 +186,11 @@ namespace Civilization.Net
             NetworkVariableReadPermission.Everyone,
             NetworkVariableWritePermission.Server);
 
+        private readonly NetworkVariable<float> _dragonEnergy = new NetworkVariable<float>(
+            1f,
+            NetworkVariableReadPermission.Everyone,
+            NetworkVariableWritePermission.Server);
+
         private int _comboIndex;
         private float _lastAttackTime = float.NegativeInfinity;
         private float _respawnProtectedUntil = float.NegativeInfinity;
@@ -188,12 +202,17 @@ namespace Civilization.Net
         private ThirdPersonLandMover _mover;
         private GameObject _mountedVisual;
         private GameObject _dragonVisual;
+        private GameObject _fireVfx;
+        private Material _fireVfxMaterial;
+        private float _fireVfxRemaining;
         private CharacterController _characterController;
         private DragonFlightSession _dragonSession;
         private DragonLandingResolver _dragonLandingResolver;
         private HexGridManager _dragonGridManager;
         private Bounds _dragonMapBounds;
         private bool _hasDragonMapBounds;
+        private readonly HashSet<NetWildMonster> _dragonFireTargets = new HashSet<NetWildMonster>();
+        private readonly Collider[] _dragonFireOverlapHits = new Collider[DragonFireOverlapBufferSize];
         private bool _isTeleportCasting;
         private float _teleportCastEndTime;
         private Vector3 _teleportCastAnchor;
@@ -272,6 +291,11 @@ namespace Civilization.Net
             _landPlayer = GetComponent<NetLandPlayer>();
             _builder = GetComponent<NetBuilder>();
             _mover = GetComponent<ThirdPersonLandMover>();
+            if (IsOwner && _mover != null)
+            {
+                _mover.NetworkDragonLandingRequested += HandleNetworkDragonLandingRequested;
+            }
+
             _characterController = GetComponent<CharacterController>();
             _dragonSession = new DragonFlightSession(new DragonFlightSettings(
                 DragonFlightDurationSeconds,
@@ -316,6 +340,7 @@ namespace Civilization.Net
             _hasRememberedGateBossFrame = false;
             _isMounted.Value = false;
             _dragonSession.ResetToStoredFull();
+            _dragonEnergy.Value = _dragonSession.Energy;
             _dragonCalledPosition.Value = default;
             _dragonPhase.Value = (int)DragonFlightPhase.Stored;
             DestroyDragonVisual();
@@ -337,7 +362,8 @@ namespace Civilization.Net
             _dragonCalledPosition.OnValueChanged -= HandleDragonCalledPositionChanged;
             if (IsOwner && _mover != null)
             {
-                _mover.SetNetworkDragonState(false, false);
+                _mover.NetworkDragonLandingRequested -= HandleNetworkDragonLandingRequested;
+                _mover.SetNetworkDragonState(false, false, DragonFlightPhase.Stored);
             }
 
             if (_mountedVisual != null)
@@ -347,6 +373,7 @@ namespace Civilization.Net
             }
 
             DestroyDragonVisual();
+            DestroyDragonFireVisual();
         }
 
         private void HandleMountedChanged(bool previousValue, bool currentValue)
@@ -416,7 +443,18 @@ namespace Civilization.Net
             DragonFlightPhase phase = (DragonFlightPhase)_dragonPhase.Value;
             _mover.SetNetworkDragonState(
                 phase != DragonFlightPhase.Stored,
-                IsDragonMountedPhase(phase));
+                IsDragonMountedPhase(phase),
+                phase);
+        }
+
+        private void HandleNetworkDragonLandingRequested()
+        {
+            if (!IsOwner || !IsSpawned)
+            {
+                return;
+            }
+
+            RequestDragonLandingRpc();
         }
 
         private static bool IsDragonMountedPhase(DragonFlightPhase phase)
@@ -511,6 +549,8 @@ namespace Civilization.Net
 
         private void Update()
         {
+            UpdateDragonFireVisual(Time.deltaTime);
+
             if (IsSpawned && IsServer)
             {
                 UpdateTeleportCast();
@@ -531,7 +571,14 @@ namespace Civilization.Net
 
             if (keyboard.jKey.wasPressedThisFrame)
             {
-                RequestAttackRpc();
+                if (IsDragonMounted)
+                {
+                    RequestDragonFireRpc();
+                }
+                else
+                {
+                    RequestAttackRpc();
+                }
             }
 
             if (keyboard.digit1Key.wasPressedThisFrame)
@@ -572,6 +619,12 @@ namespace Civilization.Net
             if (keyboard.zKey.wasPressedThisFrame)
             {
                 RequestDragonZActionRpc();
+            }
+
+            if (keyboard.spaceKey.wasPressedThisFrame &&
+                (DragonFlightPhase)_dragonPhase.Value == DragonFlightPhase.MountedGrounded)
+            {
+                RequestDragonTakeOffRpc();
             }
 
 #if UNITY_EDITOR || DEVELOPMENT_BUILD
@@ -809,6 +862,263 @@ namespace Civilization.Net
             }
         }
 
+        [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
+        private void RequestDragonTakeOffRpc()
+        {
+            if (!IsServer || !IsSpawned || _dragonSession == null)
+            {
+                return;
+            }
+
+            if (_dragonSession.Phase != DragonFlightPhase.MountedGrounded)
+            {
+                return;
+            }
+
+            if (_dragonSession.IsLockedOut)
+            {
+                ShowCaptureMessageRpc($"Dragon is resting ({_dragonSession.LockoutRemaining:0.0}s)");
+                return;
+            }
+
+            if (_dragonSession.Energy <= DragonEnergyEpsilon)
+            {
+                ShowCaptureMessageRpc("Dragon is out of energy");
+                return;
+            }
+
+            if (!_dragonSession.TryTakeOff())
+            {
+                ShowCaptureMessageRpc("Dragon cannot take off yet");
+                return;
+            }
+
+            SyncDragonEnergyFromSession();
+            ServerSetDragonPhase(DragonFlightPhase.Flying);
+        }
+
+        [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
+        private void RequestDragonLandingRpc()
+        {
+            if (!IsServer || !IsSpawned || _dragonSession == null)
+            {
+                return;
+            }
+
+            ServerTryLandDragon();
+        }
+
+        [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
+        private void RequestDragonFireRpc()
+        {
+            if (!IsServer || !IsSpawned || _dragonSession == null)
+            {
+                return;
+            }
+
+            if (!_dragonSession.IsMounted)
+            {
+                return;
+            }
+
+            if (!_dragonSession.TryFire())
+            {
+                ShowDragonFireRefusal();
+                return;
+            }
+
+            SyncDragonEnergyFromSession();
+            ServerSetDragonPhase(_dragonSession.Phase);
+            ServerResolveDragonFireBurst();
+        }
+
+        private bool ServerTryLandDragon()
+        {
+            if (_dragonSession == null || !_dragonSession.IsAirborneMounted)
+            {
+                return false;
+            }
+
+            if (!TryResolveDragonSafeGround(transform.position, out Vector3 safePosition))
+            {
+                return false;
+            }
+
+            if (!_dragonSession.TryLand())
+            {
+                return false;
+            }
+
+            _dragonCalledPosition.Value = safePosition;
+            ServerMovePlayerToPosition(safePosition);
+            ServerSetDragonPhase(DragonFlightPhase.MountedGrounded);
+            return true;
+        }
+
+        private void ShowDragonFireRefusal()
+        {
+            if (_dragonSession == null)
+            {
+                return;
+            }
+
+            if (_dragonSession.IsGliding)
+            {
+                ShowCaptureMessageRpc("Dragon is gliding - cannot fire");
+            }
+            else if (_dragonSession.IsLockedOut)
+            {
+                ShowCaptureMessageRpc($"Dragon is resting ({_dragonSession.LockoutRemaining:0.0}s)");
+            }
+            else if (_dragonSession.CooldownRemaining > 0f)
+            {
+                ShowCaptureMessageRpc($"Dragon fire recharging ({_dragonSession.CooldownRemaining:0.0}s)");
+            }
+            else
+            {
+                ShowCaptureMessageRpc("Not enough Dragon energy");
+            }
+        }
+
+        private void ServerResolveDragonFireBurst()
+        {
+            _dragonFireTargets.Clear();
+            Vector3 origin = transform.position;
+            int hitCount = Physics.OverlapSphereNonAlloc(
+                origin,
+                DragonFireRange,
+                _dragonFireOverlapHits,
+                ~0,
+                QueryTriggerInteraction.Ignore);
+            Vector3 forward = transform.forward;
+            forward.y = 0f;
+            forward = forward.sqrMagnitude > 0.001f ? forward.normalized : Vector3.forward;
+            Vector3 nearestTargetPoint = origin + forward * Mathf.Min(DragonFireRange, 8f);
+            float nearestDistanceSquared = float.PositiveInfinity;
+            bool damagedAnyTarget = false;
+
+            for (int i = 0; i < hitCount; i++)
+            {
+                Collider hit = _dragonFireOverlapHits[i];
+                if (hit == null)
+                {
+                    continue;
+                }
+
+                NetWildMonster monster = hit.GetComponentInParent<NetWildMonster>();
+                if (monster == null || !_dragonFireTargets.Add(monster))
+                {
+                    continue;
+                }
+
+                if (!monster.IsAlive ||
+                    monster.IsBoss ||
+                    monster.IsGateDisplay ||
+                    monster.Species != Civilization.Monsters.MonsterSpecies.Dog)
+                {
+                    continue;
+                }
+
+                Vector3 monsterPosition = monster.transform.position;
+                float monsterDx = monsterPosition.x - origin.x;
+                float monsterDz = monsterPosition.z - origin.z;
+                float monsterDistanceSquared = monsterDx * monsterDx + monsterDz * monsterDz;
+                if (monsterDistanceSquared > DragonFireRange * DragonFireRange)
+                {
+                    continue;
+                }
+
+                monster.TakeDamage(DragonFireDamage, OwnerClientId);
+                damagedAnyTarget = true;
+                if (monsterDistanceSquared < nearestDistanceSquared)
+                {
+                    nearestDistanceSquared = monsterDistanceSquared;
+                    nearestTargetPoint = monsterPosition;
+                }
+            }
+
+            SpawnDragonFireVisual(origin, nearestTargetPoint, damagedAnyTarget);
+            SpawnDragonFireVisualRpc(origin, nearestTargetPoint, damagedAnyTarget);
+        }
+
+        [Rpc(SendTo.NotServer, InvokePermission = RpcInvokePermission.Server)]
+        private void SpawnDragonFireVisualRpc(Vector3 origin, Vector3 targetPoint, bool hitTarget)
+        {
+            SpawnDragonFireVisual(origin, targetPoint, hitTarget);
+        }
+
+        private void SpawnDragonFireVisual(Vector3 origin, Vector3 targetPoint, bool hitTarget)
+        {
+            DestroyDragonFireVisual();
+
+            Vector3 direction = targetPoint - origin;
+            direction.y = 0f;
+            if (direction.sqrMagnitude < 0.001f)
+            {
+                direction = transform.forward;
+                direction.y = 0f;
+            }
+
+            direction = direction.sqrMagnitude > 0.001f ? direction.normalized : Vector3.forward;
+            float length = hitTarget
+                ? Mathf.Clamp(Vector3.Distance(origin, targetPoint), 2f, DragonFireRange)
+                : Mathf.Min(6f, DragonFireRange);
+            Vector3 center = origin + direction * (length * 0.5f);
+            center.y = origin.y + 0.15f;
+
+            _fireVfx = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            _fireVfx.name = "Dragon Fire Burst";
+            Collider collider = _fireVfx.GetComponent<Collider>();
+            if (collider != null)
+            {
+                collider.enabled = false;
+                Destroy(collider);
+            }
+
+            _fireVfx.transform.position = center;
+            _fireVfx.transform.rotation = Quaternion.LookRotation(direction, Vector3.up);
+            _fireVfx.transform.localScale = new Vector3(0.35f, 0.35f, Mathf.Max(0.5f, length));
+            Renderer fireRenderer = _fireVfx.GetComponent<Renderer>();
+            if (fireRenderer != null)
+            {
+                _fireVfxMaterial = fireRenderer.material;
+                _fireVfxMaterial.color = DragonFireVisualColor;
+            }
+
+            _fireVfxRemaining = Mathf.Max(0.01f, DragonFireVisualDuration);
+        }
+
+        private void UpdateDragonFireVisual(float deltaTime)
+        {
+            if (_fireVfx == null)
+            {
+                return;
+            }
+
+            _fireVfxRemaining -= deltaTime;
+            if (_fireVfxRemaining <= 0f)
+            {
+                DestroyDragonFireVisual();
+            }
+        }
+
+        private void DestroyDragonFireVisual()
+        {
+            if (_fireVfx != null)
+            {
+                Destroy(_fireVfx);
+                _fireVfx = null;
+            }
+
+            if (_fireVfxMaterial != null)
+            {
+                Destroy(_fireVfxMaterial);
+                _fireVfxMaterial = null;
+            }
+
+            _fireVfxRemaining = 0f;
+        }
+
         private bool HasCapturedDragon()
         {
             return HasCapturedBoss(DragonBossId);
@@ -966,11 +1276,22 @@ namespace Civilization.Net
             }
 
             _dragonSession.Tick(Time.deltaTime);
+            SyncDragonEnergyFromSession();
             ServerSetDragonPhase(_dragonSession.Phase);
             if (!_hasDragonMapBounds)
             {
                 CacheDragonMapBounds();
             }
+        }
+
+        private void SyncDragonEnergyFromSession()
+        {
+            if (!IsServer || _dragonSession == null)
+            {
+                return;
+            }
+
+            _dragonEnergy.Value = _dragonSession.Energy;
         }
 
         private void ServerCleanupDragonPreserveTimers()
@@ -981,6 +1302,8 @@ namespace Civilization.Net
             }
 
             _dragonSession?.ReturnToStored();
+            SyncDragonEnergyFromSession();
+            DestroyDragonFireVisual();
             _dragonCalledPosition.Value = default;
             ServerSetDragonPhase(DragonFlightPhase.Stored);
         }
@@ -2712,7 +3035,7 @@ namespace Civilization.Net
                 ? $"{guardHealthTotal:0}/{guardMaxHealthTotal:0}"
                 : "None";
             float panelHeight = 24f + 22f + HelpKeyLines.Length * panelRowHeight + 10f + 22f +
-                                13 * panelRowHeight + (showLastAction ? 40f : 0f) + 8f;
+                                14 * panelRowHeight + (showLastAction ? 40f : 0f) + 8f;
             float panelX = x - panelWidth - 10f;
             float panelY = 20f;
             GUI.Box(new Rect(panelX, panelY, panelWidth, panelHeight), "Help & Status");
@@ -2737,6 +3060,10 @@ namespace Civilization.Net
             GUI.Label(
                 new Rect(panelX + 10f, panelLineY, panelWidth - 20f, panelRowHeight),
                 $"Energy: {_energy.Value:0}/{MaxEnergy:0}");
+            panelLineY += panelRowHeight;
+            GUI.Label(
+                new Rect(panelX + 10f, panelLineY, panelWidth - 20f, panelRowHeight),
+                $"Dragon energy: {_dragonEnergy.Value * 100f:0}%");
             panelLineY += panelRowHeight;
             GUI.Label(
                 new Rect(panelX + 10f, panelLineY, panelWidth - 20f, panelRowHeight),
