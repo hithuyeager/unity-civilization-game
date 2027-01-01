@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using Civilization.Building;
 using Civilization.Core;
 using Civilization.Monsters;
+using Civilization.World;
 using UnityEngine;
 using UnityEngine.InputSystem;
 
@@ -25,6 +26,11 @@ namespace Civilization.Player
         private const float HomeInteractionRange = 3.5f;
         private const float NetworkMountedMoveSpeed = 14f;
         private const float NetworkMountedJumpHeight = 3.5f;
+        private const float NetworkDragonGroundMoveSpeed = 10f;
+        private const float NetworkDragonTurnSpeed = 12f;
+        private const float NetworkDragonGravity = -20f;
+        private const float NetworkDragonMapBoundaryPadding = 6f;
+        private const string NetworkDragonMapPlaneName = "Plane (1)";
 
         [SerializeField] private float moveSpeed = 7f;
         [SerializeField] private float mountedMoveSpeed = 12f;
@@ -57,6 +63,11 @@ namespace Civilization.Player
         private float _dodgeRemaining;
         private bool _isMounted;
         private bool _networkMountedControl;
+        private bool _networkDragonActive;
+        private bool _networkDragonMounted;
+        private Bounds _dragonMapBounds;
+        private bool _hasDragonMapBounds;
+        private HexGridManager _dragonGridManager;
         private string _mountedHorseId = "";
         private IMoverEnergyProvider _energyProvider;
         private float _pendingSprintEnergyDrain;
@@ -102,6 +113,24 @@ namespace Civilization.Player
         }
 
         /// <summary>
+        /// Applies the server-replicated Dragon call and mount state to movement rules.
+        /// </summary>
+        public void SetNetworkDragonState(bool active, bool mounted)
+        {
+            bool wasMounted = _networkDragonMounted;
+            _networkDragonActive = active;
+            _networkDragonMounted = active && mounted;
+            if (_networkDragonMounted != wasMounted)
+            {
+                _verticalVelocity = 0f;
+                if (_networkDragonMounted)
+                {
+                    _dodgeRemaining = 0f;
+                }
+            }
+        }
+
+        /// <summary>
         /// Gets whether the player is currently riding an owned horse.
         /// </summary>
         public bool IsMounted => _isMounted;
@@ -119,12 +148,14 @@ namespace Civilization.Player
         /// <summary>
         /// Gets whether the captured Dragon is currently called or mounted.
         /// </summary>
-        public bool IsDragonActive => _dragonController != null && _dragonController.IsActive;
+        public bool IsDragonActive =>
+            (_dragonController != null && _dragonController.IsActive) || _networkDragonActive;
 
         /// <summary>
         /// Gets whether the player is currently mounted on the Dragon.
         /// </summary>
-        public bool IsDragonMounted => _dragonController != null && _dragonController.IsMounted;
+        public bool IsDragonMounted =>
+            (_dragonController != null && _dragonController.IsMounted) || _networkDragonMounted;
 
         /// <summary>
         /// Gets whether the player is airborne while mounted on the Dragon.
@@ -228,9 +259,17 @@ namespace Civilization.Player
             if (IsDragonMounted)
             {
                 _dodgeRemaining = 0f;
-                _verticalVelocity = 0f;
-                state.Position = transform.position;
+                if (_dragonController != null)
+                {
+                    _verticalVelocity = 0f;
+                    state.Position = transform.position;
+                    AdvanceHomeTeleportCast();
+                    return;
+                }
+
+                UpdateNetworkDragonGroundedMovement();
                 AdvanceHomeTeleportCast();
+                state.Position = transform.position;
                 return;
             }
 
@@ -506,6 +545,214 @@ namespace Civilization.Player
             }
 
             return false;
+        }
+
+        private void UpdateNetworkDragonGroundedMovement()
+        {
+            float deltaTime = Time.deltaTime;
+            if (deltaTime <= 0f)
+            {
+                return;
+            }
+
+            Vector3 moveDirection = ReadNetworkDragonCameraRelativeMoveInput();
+            bool hasInput = moveDirection.sqrMagnitude > 0.0001f;
+            if (hasInput)
+            {
+                Quaternion targetRotation = Quaternion.LookRotation(moveDirection);
+                transform.rotation = Quaternion.Slerp(
+                    transform.rotation,
+                    targetRotation,
+                    Mathf.Clamp01(NetworkDragonTurnSpeed * deltaTime));
+            }
+
+            if (_controller != null && _controller.isGrounded)
+            {
+                if (_verticalVelocity < 0f)
+                {
+                    _verticalVelocity = -2f;
+                }
+            }
+            else
+            {
+                _verticalVelocity += NetworkDragonGravity * deltaTime;
+            }
+
+            Vector3 velocity = moveDirection * NetworkDragonGroundMoveSpeed;
+            velocity.y = _verticalVelocity;
+            Vector3 displacement = velocity * deltaTime;
+            if (_controller != null && _controller.enabled)
+            {
+                _controller.Move(displacement);
+            }
+            else
+            {
+                transform.position += displacement;
+            }
+
+            ClampNetworkDragonToMapBounds();
+        }
+
+        private Vector3 ReadNetworkDragonCameraRelativeMoveInput()
+        {
+            Keyboard keyboard = Keyboard.current;
+            if (keyboard == null)
+            {
+                return Vector3.zero;
+            }
+
+            float horizontal = 0f;
+            float vertical = 0f;
+            if (keyboard.aKey.isPressed || keyboard.leftArrowKey.isPressed) horizontal -= 1f;
+            if (keyboard.dKey.isPressed || keyboard.rightArrowKey.isPressed) horizontal += 1f;
+            if (keyboard.wKey.isPressed || keyboard.upArrowKey.isPressed) vertical += 1f;
+            if (keyboard.sKey.isPressed || keyboard.downArrowKey.isPressed) vertical -= 1f;
+
+            Vector3 input = new Vector3(horizontal, 0f, vertical);
+            if (input.sqrMagnitude <= 0.0001f)
+            {
+                return Vector3.zero;
+            }
+
+            if (input.sqrMagnitude > 1f)
+            {
+                input.Normalize();
+            }
+
+            if (cameraPivot == null)
+            {
+                return input.normalized;
+            }
+
+            Vector3 forward = cameraPivot.forward;
+            Vector3 right = cameraPivot.right;
+            forward.y = 0f;
+            right.y = 0f;
+            if (forward.sqrMagnitude < 0.0001f)
+            {
+                forward = Vector3.forward;
+            }
+            else
+            {
+                forward.Normalize();
+            }
+
+            if (right.sqrMagnitude < 0.0001f)
+            {
+                right = Vector3.right;
+            }
+            else
+            {
+                right.Normalize();
+            }
+
+            Vector3 moveDirection = forward * input.z + right * input.x;
+            return moveDirection.sqrMagnitude > 1f ? moveDirection.normalized : moveDirection;
+        }
+
+        private void ClampNetworkDragonToMapBounds()
+        {
+            if (!_hasDragonMapBounds)
+            {
+                CacheNetworkDragonMapBounds();
+                if (!_hasDragonMapBounds)
+                {
+                    return;
+                }
+            }
+
+            Vector3 position = transform.position;
+            float minX = _dragonMapBounds.min.x + NetworkDragonMapBoundaryPadding;
+            float maxX = _dragonMapBounds.max.x - NetworkDragonMapBoundaryPadding;
+            float minZ = _dragonMapBounds.min.z + NetworkDragonMapBoundaryPadding;
+            float maxZ = _dragonMapBounds.max.z - NetworkDragonMapBoundaryPadding;
+            if (minX >= maxX || minZ >= maxZ)
+            {
+                return;
+            }
+
+            float clampedX = Mathf.Clamp(position.x, minX, maxX);
+            float clampedZ = Mathf.Clamp(position.z, minZ, maxZ);
+            if (Mathf.Abs(clampedX - position.x) > 0.0001f ||
+                Mathf.Abs(clampedZ - position.z) > 0.0001f)
+            {
+                MoveNetworkDragonToPosition(new Vector3(clampedX, position.y, clampedZ));
+            }
+        }
+
+        private void MoveNetworkDragonToPosition(Vector3 position)
+        {
+            bool controllerWasEnabled = _controller != null && _controller.enabled;
+            try
+            {
+                if (controllerWasEnabled)
+                {
+                    _controller.enabled = false;
+                }
+
+                transform.position = position;
+            }
+            finally
+            {
+                if (controllerWasEnabled)
+                {
+                    _controller.enabled = true;
+                }
+            }
+
+            state.Position = position;
+        }
+
+        private void CacheNetworkDragonMapBounds()
+        {
+            if (!string.IsNullOrEmpty(NetworkDragonMapPlaneName))
+            {
+                GameObject plane = GameObject.Find(NetworkDragonMapPlaneName);
+                Renderer planeRenderer = plane != null ? plane.GetComponent<Renderer>() : null;
+                if (planeRenderer != null)
+                {
+                    _dragonMapBounds = planeRenderer.bounds;
+                    _hasDragonMapBounds = _dragonMapBounds.size.x > 0f && _dragonMapBounds.size.z > 0f;
+                    if (_hasDragonMapBounds)
+                    {
+                        return;
+                    }
+                }
+            }
+
+            if (_dragonGridManager == null)
+            {
+                _dragonGridManager = FindAnyObjectByType<HexGridManager>();
+            }
+
+            if (_dragonGridManager != null &&
+                _dragonGridManager.Tiles != null &&
+                _dragonGridManager.Tiles.Count > 0)
+            {
+                bool initialized = false;
+                Bounds bounds = default;
+                float radius = Mathf.Max(1f, _dragonGridManager.HexRadius);
+                foreach (KeyValuePair<HexCoord, HexTileData> entry in _dragonGridManager.Tiles)
+                {
+                    Vector3 center = _dragonGridManager.HexToWorld(entry.Key);
+                    Bounds tileBounds = new Bounds(center, new Vector3(radius * 2f, 1f, radius * 2f));
+                    if (!initialized)
+                    {
+                        bounds = tileBounds;
+                        initialized = true;
+                    }
+                    else
+                    {
+                        bounds.Encapsulate(tileBounds);
+                    }
+                }
+
+                if (initialized)
+                {
+                    _dragonMapBounds = bounds;
+                    _hasDragonMapBounds = true;
+                }
+            }
         }
 
         private void CancelHomeTeleportIfMoved(Vector3 movementDisplacement, bool jumpedThisFrame)

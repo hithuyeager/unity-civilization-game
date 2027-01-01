@@ -41,6 +41,31 @@ namespace Civilization.Net
         private const float GateBossMaxDepth = 2.4f;
         private const float GateBossMinimumScale = 0.15f;
         private const float GateBossClearance = 0.25f;
+        private const string DragonBossId = Civilization.Monsters.BossIds.Dragon;
+        private const float DragonFlightDurationSeconds = 60f;
+        private const float DragonLowEnergyWarningThreshold = 0.25f;
+        private const float DragonDepletedLockoutSeconds = 10f;
+        private const float DragonLandingRechargePerSecond = 0.10f;
+        private const float DragonShotEnergyCost = 0.15f;
+        private const float DragonShotCooldownSeconds = 2f;
+        private const float DragonCallDistance = 3f;
+        private const float DragonDismountSideOffset = 1.8f;
+        private const string DragonMapPlaneName = "Plane (1)";
+        private const float DragonLandingMapPadding = 6f;
+        private const float DragonLandingSearchRadius = 90f;
+        private const float DragonLandingSearchStep = 2.5f;
+        private const int DragonLandingSearchDirections = 12;
+        private const float DragonLandingClearanceRadius = 1f;
+        private const float DragonLandingClearanceHeight = 2.2f;
+        private const float DragonLandingProbeLift = 1f;
+        private const float DragonLandingProbeDistance = 220f;
+        private const float DragonLandingGroundNormal = 0.7f;
+        private const int DragonLandingGroundBufferSize = 16;
+        private const int DragonLandingOverlapBufferSize = 64;
+        private static readonly Vector3 MountedDragonVisualOffset = new Vector3(0f, -0.45f, 0.25f);
+        private static readonly Vector3 MountedDragonVisualScale = new Vector3(2.4f, 1f, 3.2f);
+        private static readonly Vector3 CalledDragonVisualOffset = new Vector3(0f, -0.35f, 0f);
+        private static readonly Color DragonVisualColor = new Color(0.62f, 0.14f, 0.1f);
 #if UNITY_EDITOR || DEVELOPMENT_BUILD
         private const int TestSpawnDog = 1;
         private const int TestSpawnBird = 2;
@@ -65,6 +90,8 @@ namespace Civilization.Net
             "K - Cycle NPC gather resource",
             "G - Place Stable",
             "V - Mount / Dismount horse",
+            "X - Call / Dismiss Dragon",
+            "Z - Mount / Dismount Dragon",
             "L - Buy standing hex",
             "R - Repair nearest wall",
             "U - Upgrade clan",
@@ -140,6 +167,16 @@ namespace Civilization.Net
             NetworkVariableReadPermission.Everyone,
             NetworkVariableWritePermission.Server);
 
+        private readonly NetworkVariable<int> _dragonPhase = new NetworkVariable<int>(
+            (int)DragonFlightPhase.Stored,
+            NetworkVariableReadPermission.Everyone,
+            NetworkVariableWritePermission.Server);
+
+        private readonly NetworkVariable<Vector3> _dragonCalledPosition = new NetworkVariable<Vector3>(
+            default,
+            NetworkVariableReadPermission.Everyone,
+            NetworkVariableWritePermission.Server);
+
         private int _comboIndex;
         private float _lastAttackTime = float.NegativeInfinity;
         private float _respawnProtectedUntil = float.NegativeInfinity;
@@ -150,6 +187,13 @@ namespace Civilization.Net
         private NetBuilder _builder;
         private ThirdPersonLandMover _mover;
         private GameObject _mountedVisual;
+        private GameObject _dragonVisual;
+        private CharacterController _characterController;
+        private DragonFlightSession _dragonSession;
+        private DragonLandingResolver _dragonLandingResolver;
+        private HexGridManager _dragonGridManager;
+        private Bounds _dragonMapBounds;
+        private bool _hasDragonMapBounds;
         private bool _isTeleportCasting;
         private float _teleportCastEndTime;
         private Vector3 _teleportCastAnchor;
@@ -201,6 +245,17 @@ namespace Civilization.Net
         }
         public bool IsAlive => _health.Value > 0f;
         public bool IsMounted => _isMounted.Value;
+        public bool IsDragonActive => (DragonFlightPhase)_dragonPhase.Value != DragonFlightPhase.Stored;
+        public bool IsDragonMounted
+        {
+            get
+            {
+                DragonFlightPhase phase = (DragonFlightPhase)_dragonPhase.Value;
+                return phase == DragonFlightPhase.MountedGrounded ||
+                       phase == DragonFlightPhase.Flying ||
+                       phase == DragonFlightPhase.ForcedGlide;
+            }
+        }
         public bool IsRespawnProtected => Time.time < _respawnProtectedUntil;
 
         public void ShowClanMessage(string message)
@@ -217,6 +272,15 @@ namespace Civilization.Net
             _landPlayer = GetComponent<NetLandPlayer>();
             _builder = GetComponent<NetBuilder>();
             _mover = GetComponent<ThirdPersonLandMover>();
+            _characterController = GetComponent<CharacterController>();
+            _dragonSession = new DragonFlightSession(new DragonFlightSettings(
+                DragonFlightDurationSeconds,
+                DragonLowEnergyWarningThreshold,
+                DragonDepletedLockoutSeconds,
+                DragonLandingRechargePerSecond,
+                DragonShotEnergyCost,
+                DragonShotCooldownSeconds));
+            _dragonLandingResolver = new DragonLandingResolver();
 
             _isMounted.OnValueChanged += HandleMountedChanged;
             RefreshMountedVisual(_isMounted.Value);
@@ -224,6 +288,11 @@ namespace Civilization.Net
             {
                 _mover.SetNetworkMounted(_isMounted.Value);
             }
+
+            _dragonPhase.OnValueChanged += HandleDragonPhaseChanged;
+            _dragonCalledPosition.OnValueChanged += HandleDragonCalledPositionChanged;
+            RefreshDragonVisual(_dragonPhase.Value);
+            RefreshDragonOwnerState();
 
             if (!IsServer)
             {
@@ -246,6 +315,11 @@ namespace Civilization.Net
             DestroyGateBossDisplay();
             _hasRememberedGateBossFrame = false;
             _isMounted.Value = false;
+            _dragonSession.ResetToStoredFull();
+            _dragonCalledPosition.Value = default;
+            _dragonPhase.Value = (int)DragonFlightPhase.Stored;
+            DestroyDragonVisual();
+            RefreshDragonOwnerState();
         }
 
         public override void OnNetworkDespawn()
@@ -259,11 +333,20 @@ namespace Civilization.Net
             _gateLandManager = null;
             _gateGridManager = null;
             _isMounted.OnValueChanged -= HandleMountedChanged;
+            _dragonPhase.OnValueChanged -= HandleDragonPhaseChanged;
+            _dragonCalledPosition.OnValueChanged -= HandleDragonCalledPositionChanged;
+            if (IsOwner && _mover != null)
+            {
+                _mover.SetNetworkDragonState(false, false);
+            }
+
             if (_mountedVisual != null)
             {
                 Destroy(_mountedVisual);
                 _mountedVisual = null;
             }
+
+            DestroyDragonVisual();
         }
 
         private void HandleMountedChanged(bool previousValue, bool currentValue)
@@ -309,6 +392,95 @@ namespace Civilization.Net
                 new Color(0.48f, 0.27f, 0.12f));
         }
 
+        private void HandleDragonPhaseChanged(int previousValue, int currentValue)
+        {
+            RefreshDragonVisual(currentValue);
+            RefreshDragonOwnerState();
+        }
+
+        private void HandleDragonCalledPositionChanged(Vector3 previousValue, Vector3 currentValue)
+        {
+            if ((DragonFlightPhase)_dragonPhase.Value == DragonFlightPhase.Called)
+            {
+                RefreshDragonVisual(_dragonPhase.Value);
+            }
+        }
+
+        private void RefreshDragonOwnerState()
+        {
+            if (!IsOwner || _mover == null)
+            {
+                return;
+            }
+
+            DragonFlightPhase phase = (DragonFlightPhase)_dragonPhase.Value;
+            _mover.SetNetworkDragonState(
+                phase != DragonFlightPhase.Stored,
+                IsDragonMountedPhase(phase));
+        }
+
+        private static bool IsDragonMountedPhase(DragonFlightPhase phase)
+        {
+            return phase == DragonFlightPhase.MountedGrounded ||
+                   phase == DragonFlightPhase.Flying ||
+                   phase == DragonFlightPhase.ForcedGlide;
+        }
+
+        private void RefreshDragonVisual(int phaseValue)
+        {
+            DragonFlightPhase phase = (DragonFlightPhase)phaseValue;
+            if (phase == DragonFlightPhase.Stored)
+            {
+                DestroyDragonVisual();
+                return;
+            }
+
+            if (_dragonVisual == null)
+            {
+                _dragonVisual = CreateVisualCube(
+                    transform,
+                    "Dragon Runtime Visual",
+                    MountedDragonVisualOffset,
+                    MountedDragonVisualScale,
+                    DragonVisualColor);
+            }
+
+            if (_dragonVisual == null)
+            {
+                return;
+            }
+
+            if (phase == DragonFlightPhase.Called)
+            {
+                if (_dragonVisual.transform.parent != null)
+                {
+                    _dragonVisual.transform.SetParent(null, true);
+                }
+
+                _dragonVisual.transform.SetPositionAndRotation(
+                    _dragonCalledPosition.Value + CalledDragonVisualOffset,
+                    Quaternion.Euler(0f, transform.eulerAngles.y, 0f));
+                _dragonVisual.transform.localScale = MountedDragonVisualScale;
+                return;
+            }
+
+            _dragonVisual.transform.SetParent(transform, false);
+            _dragonVisual.transform.localPosition = MountedDragonVisualOffset;
+            _dragonVisual.transform.localRotation = Quaternion.identity;
+            _dragonVisual.transform.localScale = MountedDragonVisualScale;
+        }
+
+        private void DestroyDragonVisual()
+        {
+            if (_dragonVisual == null)
+            {
+                return;
+            }
+
+            Destroy(_dragonVisual);
+            _dragonVisual = null;
+        }
+
         private static GameObject CreateVisualCube(
             Transform parent,
             string objectName,
@@ -343,6 +515,7 @@ namespace Civilization.Net
             {
                 UpdateTeleportCast();
                 UpdateGateBoss();
+                UpdateDragonSession();
             }
 
             if (!IsSpawned || !IsOwner)
@@ -389,6 +562,16 @@ namespace Civilization.Net
             if (keyboard.vKey.wasPressedThisFrame)
             {
                 RequestToggleMountRpc();
+            }
+
+            if (keyboard.xKey.wasPressedThisFrame)
+            {
+                RequestDragonXActionRpc();
+            }
+
+            if (keyboard.zKey.wasPressedThisFrame)
+            {
+                RequestDragonZActionRpc();
             }
 
 #if UNITY_EDITOR || DEVELOPMENT_BUILD
@@ -550,7 +733,9 @@ namespace Civilization.Net
                 return false;
             }
 
-            if (_mover != null && _mover.IsDragonActive)
+            if ((_dragonSession != null && _dragonSession.HasActiveDragon) ||
+                IsDragonActive ||
+                (_mover != null && _mover.IsDragonActive))
             {
                 return false;
             }
@@ -574,9 +759,404 @@ namespace Civilization.Net
         }
 
         [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
+        private void RequestDragonXActionRpc()
+        {
+            if (!IsServer || !IsSpawned || _dragonSession == null)
+            {
+                return;
+            }
+
+            switch (_dragonSession.Phase)
+            {
+                case DragonFlightPhase.Stored:
+                    ServerTryCallDragon();
+                    break;
+                case DragonFlightPhase.Called:
+                    ServerTryDismissDragon();
+                    break;
+                default:
+                    ShowCaptureMessageRpc("Land and dismount the Dragon first");
+                    break;
+            }
+        }
+
+        [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
+        private void RequestDragonZActionRpc()
+        {
+            if (!IsServer || !IsSpawned || _dragonSession == null)
+            {
+                return;
+            }
+
+            switch (_dragonSession.Phase)
+            {
+                case DragonFlightPhase.Called:
+                    ServerTryMountDragon();
+                    break;
+                case DragonFlightPhase.MountedGrounded:
+                    ServerTryDismountDragon();
+                    break;
+                case DragonFlightPhase.Flying:
+                case DragonFlightPhase.ForcedGlide:
+                    ShowCaptureMessageRpc("Land before dismounting");
+                    break;
+                case DragonFlightPhase.Stored:
+                    if (HasCapturedDragon())
+                    {
+                        ShowCaptureMessageRpc("Call the Dragon first (X)");
+                    }
+                    break;
+            }
+        }
+
+        private bool HasCapturedDragon()
+        {
+            return HasCapturedBoss(DragonBossId);
+        }
+
+        private bool ServerTryCallDragon()
+        {
+            if (_dragonSession == null || _dragonSession.Phase != DragonFlightPhase.Stored)
+            {
+                return false;
+            }
+
+            if (!HasCapturedDragon())
+            {
+                ShowCaptureMessageRpc("Capture the Dragon first");
+                return false;
+            }
+
+            if (!IsAlive)
+            {
+                ShowCaptureMessageRpc("Cannot call Dragon while dead");
+                return false;
+            }
+
+            if (_isMounted.Value || (_mover != null && _mover.IsMounted))
+            {
+                ShowCaptureMessageRpc("Dismount your horse first");
+                return false;
+            }
+
+            if (TryGetDragonGateBlockReason(out string gateReason))
+            {
+                ShowCaptureMessageRpc(gateReason);
+                return false;
+            }
+
+            if (!TryResolveDragonCallPosition(out Vector3 safePosition))
+            {
+                ShowCaptureMessageRpc("No safe ground for the Dragon");
+                return false;
+            }
+
+            if (!_dragonSession.TryBeginCall())
+            {
+                return false;
+            }
+
+            _dragonCalledPosition.Value = safePosition;
+            ServerSetDragonPhase(DragonFlightPhase.Called);
+            return true;
+        }
+
+        private bool ServerTryDismissDragon()
+        {
+            if (_dragonSession == null || _dragonSession.Phase != DragonFlightPhase.Called)
+            {
+                return false;
+            }
+
+            if (!_dragonSession.TryDismissCall())
+            {
+                return false;
+            }
+
+            _dragonCalledPosition.Value = default;
+            ServerSetDragonPhase(DragonFlightPhase.Stored);
+            return true;
+        }
+
+        private bool ServerTryMountDragon()
+        {
+            if (_dragonSession == null || _dragonSession.Phase != DragonFlightPhase.Called)
+            {
+                return false;
+            }
+
+            if (!_dragonSession.TryMount())
+            {
+                return false;
+            }
+
+            Vector3 targetPosition = _dragonCalledPosition.Value;
+            float dx = transform.position.x - targetPosition.x;
+            float dz = transform.position.z - targetPosition.z;
+            if (dx * dx + dz * dz > 0.0625f ||
+                Mathf.Abs(transform.position.y - targetPosition.y) > 0.5f)
+            {
+                ServerMovePlayerToPosition(targetPosition);
+            }
+
+            ServerSetDragonPhase(DragonFlightPhase.MountedGrounded);
+            return true;
+        }
+
+        private bool ServerTryDismountDragon()
+        {
+            if (_dragonSession == null || _dragonSession.Phase != DragonFlightPhase.MountedGrounded)
+            {
+                return false;
+            }
+
+            Vector3 dragonGroundPosition = transform.position;
+            Vector3 exitPosition = dragonGroundPosition;
+            bool hasExitPosition = false;
+            Vector3 right = transform.right;
+            right.y = 0f;
+            if (right.sqrMagnitude > 0.001f)
+            {
+                right.Normalize();
+                Vector3 preferredExit = dragonGroundPosition + right * DragonDismountSideOffset;
+                hasExitPosition = TryResolveDragonSafeGround(preferredExit, out exitPosition);
+            }
+
+            if (!hasExitPosition)
+            {
+                hasExitPosition = TryResolveDragonSafeGround(dragonGroundPosition, out exitPosition);
+            }
+
+            if (!hasExitPosition)
+            {
+                ShowCaptureMessageRpc("No safe ground to dismount");
+                return false;
+            }
+
+            if (!_dragonSession.TryDismount())
+            {
+                return false;
+            }
+
+            _dragonCalledPosition.Value = dragonGroundPosition;
+            ServerMovePlayerToPosition(exitPosition);
+            ServerSetDragonPhase(DragonFlightPhase.Called);
+            return true;
+        }
+
+        private void ServerSetDragonPhase(DragonFlightPhase phase)
+        {
+            if (!IsServer || !IsSpawned)
+            {
+                return;
+            }
+
+            int phaseValue = (int)phase;
+            if (_dragonPhase.Value != phaseValue)
+            {
+                _dragonPhase.Value = phaseValue;
+            }
+        }
+
+        private void UpdateDragonSession()
+        {
+            if (!IsServer || !IsSpawned || _dragonSession == null)
+            {
+                return;
+            }
+
+            _dragonSession.Tick(Time.deltaTime);
+            ServerSetDragonPhase(_dragonSession.Phase);
+            if (!_hasDragonMapBounds)
+            {
+                CacheDragonMapBounds();
+            }
+        }
+
+        private void ServerCleanupDragonPreserveTimers()
+        {
+            if (!IsServer || !IsSpawned)
+            {
+                return;
+            }
+
+            _dragonSession?.ReturnToStored();
+            _dragonCalledPosition.Value = default;
+            ServerSetDragonPhase(DragonFlightPhase.Stored);
+        }
+
+        private bool TryGetDragonGateBlockReason(out string reason)
+        {
+            reason = string.Empty;
+            string assignedBossId = (_gateBossId.Value.ToString() ?? string.Empty).Trim();
+            if (string.Equals(assignedBossId, DragonBossId, System.StringComparison.Ordinal))
+            {
+                reason = "Dragon is assigned to the gate";
+                return true;
+            }
+
+            if (_gateBossDisplay != null &&
+                _gateBossDisplay.IsSpawned &&
+                _gateBossDisplay.IsGateDefender &&
+                string.Equals(
+                    (_gateBossDisplay.BossId ?? string.Empty).Trim(),
+                    DragonBossId,
+                    System.StringComparison.Ordinal) &&
+                string.Equals(
+                    _gateBossDisplay.GateDefenseStateDisplay,
+                    "Down",
+                    System.StringComparison.Ordinal))
+            {
+                reason = "Dragon is resting at the gate";
+                return true;
+            }
+
+            return false;
+        }
+
+        private bool TryResolveDragonCallPosition(out Vector3 safePosition)
+        {
+            Vector3 forward = transform.forward;
+            forward.y = 0f;
+            forward = forward.sqrMagnitude > 0.001f ? forward.normalized : Vector3.forward;
+            Vector3 preferred = transform.position + forward * Mathf.Max(0f, DragonCallDistance);
+            if (TryResolveDragonSafeGround(preferred, out safePosition))
+            {
+                return true;
+            }
+
+            return TryResolveDragonSafeGround(transform.position, out safePosition);
+        }
+
+        private bool TryResolveDragonSafeGround(Vector3 origin, out Vector3 safePosition)
+        {
+            if (_dragonLandingResolver == null)
+            {
+                _dragonLandingResolver = new DragonLandingResolver();
+            }
+
+            if (_dragonGridManager == null)
+            {
+                _dragonGridManager = FindAnyObjectByType<HexGridManager>();
+            }
+
+            if (!_hasDragonMapBounds)
+            {
+                CacheDragonMapBounds();
+            }
+
+            DragonLandingSettings settings = new DragonLandingSettings(
+                DragonLandingMapPadding,
+                DragonLandingSearchRadius,
+                DragonLandingSearchStep,
+                DragonLandingSearchDirections,
+                DragonLandingClearanceRadius,
+                DragonLandingClearanceHeight,
+                DragonLandingProbeLift,
+                DragonLandingProbeDistance,
+                DragonLandingGroundNormal,
+                DragonLandingGroundBufferSize,
+                DragonLandingOverlapBufferSize);
+            return _dragonLandingResolver.TryFindNearestSafeGround(
+                origin,
+                _characterController,
+                transform,
+                _dragonGridManager,
+                _hasDragonMapBounds,
+                _dragonMapBounds,
+                settings,
+                out safePosition);
+        }
+
+        private void CacheDragonMapBounds()
+        {
+            if (!string.IsNullOrEmpty(DragonMapPlaneName))
+            {
+                GameObject plane = GameObject.Find(DragonMapPlaneName);
+                Renderer planeRenderer = plane != null ? plane.GetComponent<Renderer>() : null;
+                if (planeRenderer != null)
+                {
+                    _dragonMapBounds = planeRenderer.bounds;
+                    _hasDragonMapBounds = _dragonMapBounds.size.x > 0f && _dragonMapBounds.size.z > 0f;
+                    if (_hasDragonMapBounds)
+                    {
+                        return;
+                    }
+                }
+            }
+
+            if (_dragonGridManager == null)
+            {
+                _dragonGridManager = FindAnyObjectByType<HexGridManager>();
+            }
+
+            if (_dragonGridManager != null &&
+                _dragonGridManager.Tiles != null &&
+                _dragonGridManager.Tiles.Count > 0)
+            {
+                bool initialized = false;
+                Bounds bounds = default;
+                float radius = Mathf.Max(1f, _dragonGridManager.HexRadius);
+                foreach (KeyValuePair<HexCoord, HexTileData> entry in _dragonGridManager.Tiles)
+                {
+                    Vector3 center = _dragonGridManager.HexToWorld(entry.Key);
+                    Bounds tileBounds = new Bounds(center, new Vector3(radius * 2f, 1f, radius * 2f));
+                    if (!initialized)
+                    {
+                        bounds = tileBounds;
+                        initialized = true;
+                    }
+                    else
+                    {
+                        bounds.Encapsulate(tileBounds);
+                    }
+                }
+
+                if (initialized)
+                {
+                    _dragonMapBounds = bounds;
+                    _hasDragonMapBounds = true;
+                }
+            }
+        }
+
+        private void ServerMovePlayerToPosition(Vector3 position)
+        {
+            CharacterController controller = _characterController != null
+                ? _characterController
+                : GetComponent<CharacterController>();
+            bool controllerWasEnabled = controller != null && controller.enabled;
+            try
+            {
+                if (controllerWasEnabled)
+                {
+                    controller.enabled = false;
+                }
+
+                transform.position = position;
+            }
+            finally
+            {
+                if (controllerWasEnabled)
+                {
+                    controller.enabled = true;
+                }
+            }
+
+            if (IsOwner)
+            {
+                TeleportLocal(position);
+            }
+            else
+            {
+                TeleportOwnerRpc(position);
+            }
+        }
+
+        [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
         private void RequestCaptureWildMonsterRpc()
         {
-            if (!IsServer || !IsSpawned || !IsAlive || _isMounted.Value)
+            if (!IsServer || !IsSpawned || !IsAlive || _isMounted.Value || IsDragonMounted)
             {
                 return;
             }
@@ -833,7 +1413,7 @@ namespace Civilization.Net
         [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
         private void RequestRestoreAtHomeRpc()
         {
-            if (!IsServer || !IsSpawned || !IsAlive)
+            if (!IsServer || !IsSpawned || !IsAlive || IsDragonActive)
             {
                 return;
             }
@@ -917,6 +1497,7 @@ namespace Civilization.Net
             _isTeleportCasting = false;
             _teleportCastRemaining.Value = 0f;
             ServerSetMounted(false);
+            ServerCleanupDragonPreserveTimers();
             Vector3 teleportPosition = ResolveRespawnPosition();
             transform.position = teleportPosition;
             if (IsOwner)
@@ -971,7 +1552,7 @@ namespace Civilization.Net
         [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
         private void RequestAttackRpc()
         {
-            if (!IsServer || !IsSpawned || !IsAlive || _isMounted.Value)
+            if (!IsServer || !IsSpawned || !IsAlive || _isMounted.Value || IsDragonMounted)
             {
                 return;
             }
@@ -1169,6 +1750,13 @@ namespace Civilization.Net
 
             if (!HasCapturedBoss(bossId))
             {
+                return;
+            }
+
+            if (string.Equals(bossId, DragonBossId, System.StringComparison.Ordinal) &&
+                (IsDragonActive || (_dragonSession != null && _dragonSession.HasActiveDragon)))
+            {
+                ShowCaptureMessageRpc("Dismiss the Dragon first");
                 return;
             }
 
@@ -1725,6 +2313,7 @@ namespace Civilization.Net
         {
             CancelTeleportCast();
             ServerSetMounted(false);
+            ServerCleanupDragonPreserveTimers();
             Vector3 respawnPosition = ResolveRespawnPosition();
             _health.Value = NetCombatRules.MaxHealth;
             _energy.Value = MaxEnergy;
