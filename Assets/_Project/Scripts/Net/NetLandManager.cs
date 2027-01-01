@@ -272,6 +272,8 @@ namespace Civilization.Net
         private readonly Dictionary<int, Material> _overlayMaterials = new();
         private readonly Dictionary<int, Material> _zoneMaterials = new();
         private readonly List<Mesh> _overlayMeshes = new();
+        private readonly List<NetWildMonster.WallSegment2D> _movementWallSegments =
+            new List<NetWildMonster.WallSegment2D>();
         private GameObject _overlayRoot;
         private GameObject _zoneRoot;
         private bool _suppressGateRefresh;
@@ -633,6 +635,20 @@ namespace Civilization.Net
 
             hp = 0f;
             return false;
+        }
+
+        /// <summary>
+        /// Server-only: returns whether a movement from start to end crosses any player's intact wall or gate.
+        /// </summary>
+        public bool ServerIsMovementBlockedByWall(Vector3 start, Vector3 end)
+        {
+            if (!IsServer || !IsSpawned || hexGrid == null)
+            {
+                return false;
+            }
+
+            NetWildMonster.CollectActiveWallSegments(this, hexGrid, _movementWallSegments);
+            return NetWildMonster.IsPathBlockedByWalls(_movementWallSegments, start, end);
         }
 
         /// <summary>

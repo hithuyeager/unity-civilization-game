@@ -186,10 +186,6 @@ namespace Civilization.Net
         private Quaternion _gatePostRotation = Quaternion.identity;
         private Vector3 _gatePostScale = Vector3.one;
         private bool _hasForestHabitat;
-        private bool _wallsDirty = true;
-        private bool _landEventsSubscribed;
-        private float _wallCacheTime = float.NegativeInfinity;
-        private readonly List<WallSegment2D> _wallSegments = new List<WallSegment2D>();
 
         private Renderer _cubeRenderer;
         private Renderer _sphereRenderer;
@@ -604,7 +600,6 @@ namespace Civilization.Net
             _habitatGrid = gridManager;
             _landManager = landManager;
             _hasForestHabitat = gridManager != null;
-            _wallsDirty = true;
         }
 
         public override void OnNetworkSpawn()
@@ -619,6 +614,11 @@ namespace Civilization.Net
 
             if (IsServer)
             {
+                if (_landManager == null)
+                {
+                    _landManager = FindAnyObjectByType<NetLandManager>();
+                }
+
                 _isBoss.Value = _configuredIsBoss;
                 if (_configuredGateDisplay)
                 {
@@ -659,10 +659,6 @@ namespace Civilization.Net
                     _spawnPosition.y = _groundY;
                     transform.position = _spawnPosition;
                     _targetPosition = ChooseRoamTarget();
-                    if (_hasForestHabitat)
-                    {
-                        SubscribeLandEvents();
-                    }
                 }
             }
 
@@ -683,7 +679,6 @@ namespace Civilization.Net
             _gateDisplayPosition.OnValueChanged -= HandleGatePoseChanged;
             _gateDisplayRotation.OnValueChanged -= HandleGateRotationChanged;
             _gateDisplayScale.OnValueChanged -= HandleGatePoseChanged;
-            UnsubscribeLandEvents();
         }
 
         public override void OnDestroy()
@@ -761,7 +756,7 @@ namespace Civilization.Net
                 transform.position,
                 _targetPosition,
                 speed * deltaTime));
-            if (_hasForestHabitat && !IsPathAllowed(transform.position, nextPosition))
+            if (!IsPathAllowed(transform.position, nextPosition))
             {
                 _targetPosition = _isFleeing ? ChooseFleeTargetPosition() : ChooseRoamTarget();
                 return;
@@ -973,17 +968,25 @@ namespace Civilization.Net
             _bossState = BossState.Chasing;
             Vector3 targetPosition = _target.transform.position;
             float distance = FlatDistance(transform.position, targetPosition);
+            bool blockedByWall = IsMovementBlockedByWall(transform.position, targetPosition);
             FaceTarget(targetPosition);
 
             if (distance <= BossAttackRange)
             {
+                if (blockedByWall)
+                {
+                    _bossAttackTimer = 0f;
+                    return;
+                }
+
                 _bossAttackTimer += deltaTime;
                 if (_bossAttackTimer >= BossAttackInterval)
                 {
                     _bossAttackTimer = 0f;
                     if (_target != null &&
                         _target.IsAlive &&
-                        FlatDistance(transform.position, _target.transform.position) <= BossAttackRange)
+                        FlatDistance(transform.position, _target.transform.position) <= BossAttackRange &&
+                        !IsMovementBlockedByWall(transform.position, _target.transform.position))
                     {
                         _target.ApplyDamage(_configuredAttackDamage);
                     }
@@ -1004,6 +1007,11 @@ namespace Civilization.Net
                 chaseTarget,
                 BossChaseSpeed * deltaTime);
             nextPosition.y = _groundY;
+            if (IsMovementBlockedByWall(transform.position, nextPosition))
+            {
+                return;
+            }
+
             Vector3 displacement = nextPosition - transform.position;
             transform.position = nextPosition;
             if (displacement.sqrMagnitude > 0.000001f)
@@ -1028,6 +1036,11 @@ namespace Civilization.Net
             float distance = FlatDistance(position, home);
             if (distance <= Mathf.Max(0.05f, step))
             {
+                if (IsMovementBlockedByWall(position, home))
+                {
+                    return;
+                }
+
                 Vector3 displacement = home - position;
                 displacement.y = 0f;
                 transform.position = home;
@@ -1054,6 +1067,11 @@ namespace Civilization.Net
 
             Vector3 nextPosition = Vector3.MoveTowards(position, home, step);
             nextPosition.y = _groundY;
+            if (IsMovementBlockedByWall(position, nextPosition))
+            {
+                return;
+            }
+
             Vector3 movement = nextPosition - position;
             transform.position = nextPosition;
             if (movement.sqrMagnitude > 0.000001f)
@@ -1669,7 +1687,10 @@ namespace Civilization.Net
             if (_target != null)
             {
                 float targetDistance = FlatDistance(transform.position, _target.transform.position);
-                if (targetDistance > _configuredGiveUpRange)
+                bool blockedByWall = IsMovementBlockedByWall(
+                    transform.position,
+                    _target.transform.position);
+                if (targetDistance > _configuredGiveUpRange || blockedByWall)
                 {
                     ClearTarget();
                     _pauseTimer = Random.Range(0.35f, 1.25f);
@@ -1683,6 +1704,11 @@ namespace Civilization.Net
                     _configuredChaseRange,
                     out float nearestDistance);
                 if (nearest == null)
+                {
+                    return false;
+                }
+
+                if (IsMovementBlockedByWall(transform.position, nearest.transform.position))
                 {
                     return false;
                 }
@@ -1710,7 +1736,8 @@ namespace Civilization.Net
                     _windUpRemaining = 0f;
                     _attackCooldownRemaining = _configuredAttackCooldownSeconds;
                     if (_target != null && _target.IsAlive &&
-                        FlatDistance(transform.position, _target.transform.position) <= _configuredAttackRange)
+                        FlatDistance(transform.position, _target.transform.position) <= _configuredAttackRange &&
+                        !IsMovementBlockedByWall(transform.position, _target.transform.position))
                     {
                         _target.ApplyDamage(_configuredAttackDamage);
                     }
@@ -1725,7 +1752,8 @@ namespace Civilization.Net
             }
 
             float distance = FlatDistance(transform.position, _target.transform.position);
-            if (distance <= _configuredAttackRange)
+            if (distance <= _configuredAttackRange &&
+                !IsMovementBlockedByWall(transform.position, _target.transform.position))
             {
                 _isWindingUp = true;
                 _windUpRemaining = _configuredWindUpSeconds;
@@ -1740,6 +1768,14 @@ namespace Civilization.Net
                 chaseTarget,
                 speed * deltaTime);
             nextPosition.y = _groundY;
+            if (IsMovementBlockedByWall(transform.position, nextPosition))
+            {
+                ClearTarget();
+                _pauseTimer = Random.Range(0.35f, 1.25f);
+                _targetPosition = transform.position;
+                return false;
+            }
+
             Vector3 displacement = nextPosition - transform.position;
             transform.position = nextPosition;
             if (displacement.sqrMagnitude > 0.000001f)
@@ -1796,7 +1832,8 @@ namespace Civilization.Net
                 return false;
             }
 
-            if (FlatDistance(transform.position, position) > _configuredGiveUpRange)
+            if (FlatDistance(transform.position, position) > _configuredGiveUpRange ||
+                IsMovementBlockedByWall(transform.position, position))
             {
                 ClearDefenderTarget();
                 return false;
@@ -1827,7 +1864,8 @@ namespace Civilization.Net
                         0f,
                         DogDefenderAttackInterval - _configuredWindUpSeconds);
                     if (TryGetCurrentDefenderTargetPosition(out defenderPosition) &&
-                        FlatDistance(transform.position, defenderPosition) <= _configuredAttackRange)
+                        FlatDistance(transform.position, defenderPosition) <= _configuredAttackRange &&
+                        !IsMovementBlockedByWall(transform.position, defenderPosition))
                     {
                         ApplyDogAttackToDefender();
                     }
@@ -1841,7 +1879,8 @@ namespace Civilization.Net
                 return true;
             }
 
-            if (distance <= _configuredAttackRange)
+            if (distance <= _configuredAttackRange &&
+                !IsMovementBlockedByWall(transform.position, defenderPosition))
             {
                 _isWindingUp = true;
                 _windUpRemaining = _configuredWindUpSeconds;
@@ -1856,6 +1895,12 @@ namespace Civilization.Net
                 chaseTarget,
                 speed * deltaTime);
             nextPosition.y = _groundY;
+            if (IsMovementBlockedByWall(transform.position, nextPosition))
+            {
+                ClearDefenderTarget();
+                return false;
+            }
+
             Vector3 displacement = nextPosition - transform.position;
             transform.position = nextPosition;
             if (displacement.sqrMagnitude > 0.000001f)
@@ -2154,22 +2199,23 @@ namespace Civilization.Net
 
         private bool IsPathAllowed(Vector3 from, Vector3 to)
         {
-            if (!_hasForestHabitat)
-            {
-                return true;
-            }
-
-            if (!IsPathInsideHabitat(from, to))
+            if (_hasForestHabitat && !IsPathInsideHabitat(from, to))
             {
                 return false;
             }
 
-            if (_wallsDirty || Time.time - _wallCacheTime >= 0.5f)
+            return !IsMovementBlockedByWall(from, to);
+        }
+
+        private bool IsMovementBlockedByWall(Vector3 from, Vector3 to)
+        {
+            if (_landManager == null)
             {
-                RefreshWallSegments();
+                _landManager = FindAnyObjectByType<NetLandManager>();
             }
 
-            return !IsPathBlockedByWalls(_wallSegments, from, to);
+            return _landManager != null &&
+                   _landManager.ServerIsMovementBlockedByWall(from, to);
         }
 
         private bool IsPathInsideHabitat(Vector3 from, Vector3 to)
@@ -2193,45 +2239,6 @@ namespace Civilization.Net
             return _habitatGrid != null &&
                    _habitatGrid.Tiles.TryGetValue(_habitatGrid.WorldToHex(position), out HexTileData tile) &&
                    tile.Biome == BiomeType.Forest;
-        }
-
-        private void RefreshWallSegments()
-        {
-            CollectActiveWallSegments(_landManager, _habitatGrid, _wallSegments);
-            _wallsDirty = false;
-            _wallCacheTime = Time.time;
-        }
-
-        private void SubscribeLandEvents()
-        {
-            if (_landEventsSubscribed || _landManager == null)
-            {
-                return;
-            }
-
-            _landManager.LandStateChanged += MarkWallsDirty;
-            _landManager.WallStateChanged += MarkWallsDirty;
-            _landManager.LandStateCleared += MarkWallsDirty;
-            _landEventsSubscribed = true;
-        }
-
-        private void UnsubscribeLandEvents()
-        {
-            if (!_landEventsSubscribed || _landManager == null)
-            {
-                _landEventsSubscribed = false;
-                return;
-            }
-
-            _landManager.LandStateChanged -= MarkWallsDirty;
-            _landManager.WallStateChanged -= MarkWallsDirty;
-            _landManager.LandStateCleared -= MarkWallsDirty;
-            _landEventsSubscribed = false;
-        }
-
-        private void MarkWallsDirty()
-        {
-            _wallsDirty = true;
         }
 
         public static void CollectActiveWallSegments(
