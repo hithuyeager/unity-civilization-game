@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using Civilization.Core;
 using Civilization.Player;
+using Civilization.World;
 using Unity.Netcode;
 using UnityEngine;
 using UnityEngine.InputSystem;
@@ -31,6 +32,7 @@ namespace Civilization.Net
         private const float CaptureMessageSeconds = 3f;
         private const float ClanMessageSeconds = 4f;
         private const float ActionMessageSeconds = 4f;
+        private const float GateInteractionRange = 5f;
 
         private static readonly string[] HelpKeyLines =
         {
@@ -38,7 +40,7 @@ namespace Civilization.Net
             "E - Gather resource",
             "M - Deposit bag to clan store",
             "O - Withdraw clan store to bag",
-            "J - Attack",
+            "J - Attack (monsters/guards)",
             "1 - Eat berries",
             "2 - Use healing herb",
             "F - Restore at Home / Attack",
@@ -52,6 +54,7 @@ namespace Civilization.Net
             "L - Buy standing hex",
             "R - Repair nearest wall",
             "U - Upgrade clan",
+            "P - Gate guard assignments",
             "H - Toggle help panel"
         };
 
@@ -67,6 +70,12 @@ namespace Civilization.Net
         private string _lastActionMessage;
         private float _lastActionMessageUntil;
         private bool _showHelpPanel = true;
+        private bool _showGatePanel;
+        private bool _previousCursorVisible;
+        private CursorLockMode _previousCursorLockState;
+        private SimpleFollowCamera _blockedGateCamera;
+        private NetLandManager _gateLandManager;
+        private HexGridManager _gateGridManager;
         private GUIStyle _helpMessageStyle;
 
         private readonly NetworkVariable<float> _health = new NetworkVariable<float>(
@@ -193,6 +202,9 @@ namespace Civilization.Net
 
         public override void OnNetworkDespawn()
         {
+            CloseGatePanel();
+            _gateLandManager = null;
+            _gateGridManager = null;
             _isMounted.OnValueChanged -= HandleMountedChanged;
             if (_mountedVisual != null)
             {
@@ -329,6 +341,84 @@ namespace Civilization.Net
             {
                 _showHelpPanel = !_showHelpPanel;
             }
+
+            bool nearOwnGate = TryGetOwnGateFrame(out GateFrame ownGateFrame) &&
+                               GateAssignmentRules.IsNearGate(
+                                   transform.position,
+                                   ownGateFrame,
+                                   GateInteractionRange);
+            if (_showGatePanel && !nearOwnGate)
+            {
+                CloseGatePanel();
+            }
+
+            if (keyboard.pKey.wasPressedThisFrame && nearOwnGate)
+            {
+                if (_showGatePanel)
+                {
+                    CloseGatePanel();
+                }
+                else
+                {
+                    OpenGatePanel();
+                }
+            }
+        }
+
+        private bool TryGetOwnGateFrame(out GateFrame frame)
+        {
+            if (_gateLandManager == null)
+            {
+                _gateLandManager = FindAnyObjectByType<NetLandManager>();
+            }
+
+            if (_gateGridManager == null)
+            {
+                _gateGridManager = FindAnyObjectByType<HexGridManager>();
+            }
+
+            return NetNpc.TryGetGateFrame(
+                _gateLandManager,
+                _gateGridManager,
+                OwnerClientId,
+                out frame);
+        }
+
+        private void OpenGatePanel()
+        {
+            if (_showGatePanel)
+            {
+                return;
+            }
+
+            _showGatePanel = true;
+            _previousCursorVisible = Cursor.visible;
+            _previousCursorLockState = Cursor.lockState;
+            Cursor.visible = true;
+            Cursor.lockState = CursorLockMode.None;
+            _blockedGateCamera = FindAnyObjectByType<SimpleFollowCamera>();
+            if (_blockedGateCamera != null)
+            {
+                _blockedGateCamera.SetPointerInputBlocked(true);
+            }
+        }
+
+        private void CloseGatePanel()
+        {
+            if (!_showGatePanel)
+            {
+                return;
+            }
+
+            _showGatePanel = false;
+            if (_blockedGateCamera != null)
+            {
+                _blockedGateCamera.SetPointerInputBlocked(false);
+                _blockedGateCamera = null;
+            }
+
+            Cursor.visible = _previousCursorVisible;
+            Cursor.lockState = _previousCursorLockState;
         }
 
         [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
@@ -679,11 +769,28 @@ namespace Civilization.Net
             _lastAttackTime = Time.time;
             _comboIndex = NetCombatRules.GetNextComboIndex(_comboIndex);
 
+            Vector3 origin = transform.position;
             NetWildMonster nearestMonster = FindNearestLivingMonster();
             NetPlayerCombat nearestPlayer = FindNearestLivingPlayer();
-            if (nearestPlayer != null && (nearestMonster == null ||
-                (nearestPlayer.transform.position - transform.position).sqrMagnitude <
-                (nearestMonster.transform.position - transform.position).sqrMagnitude))
+            NetNpc nearestGuard = FindNearestAttackableGuard();
+            float monsterDistanceSq = nearestMonster != null
+                ? (nearestMonster.transform.position - origin).sqrMagnitude
+                : float.PositiveInfinity;
+            float playerDistanceSq = nearestPlayer != null
+                ? (nearestPlayer.transform.position - origin).sqrMagnitude
+                : float.PositiveInfinity;
+            float guardDistanceSq = nearestGuard != null
+                ? (nearestGuard.transform.position - origin).sqrMagnitude
+                : float.PositiveInfinity;
+            if (nearestGuard != null &&
+                guardDistanceSq <= playerDistanceSq &&
+                guardDistanceSq <= monsterDistanceSq)
+            {
+                nearestGuard.ServerApplyDamage(damage, OwnerClientId);
+                return;
+            }
+
+            if (nearestPlayer != null && playerDistanceSq < monsterDistanceSq)
             {
                 nearestPlayer.ApplyDamage(damage);
                 return;
@@ -700,6 +807,92 @@ namespace Civilization.Net
             {
                 landManager.TryDamageNearestEnemyWall(OwnerClientId, transform.position, transform.forward, damage);
             }
+        }
+
+        [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
+        private void RequestSetGuardRpc(ulong npcNetworkObjectId, bool assign)
+        {
+            if (!IsServer || !IsSpawned || !IsAlive)
+            {
+                return;
+            }
+
+            if (!TryGetOwnGateFrame(out GateFrame frame) ||
+                !GateAssignmentRules.IsNearGate(transform.position, frame, GateInteractionRange))
+            {
+                return;
+            }
+
+            NetNpc target = null;
+            NetNpc[] npcs = FindObjectsByType<NetNpc>(
+                FindObjectsInactive.Exclude,
+                FindObjectsSortMode.None);
+            for (int i = 0; i < npcs.Length; i++)
+            {
+                NetNpc npc = npcs[i];
+                if (npc != null && npc.IsSpawned && npc.NetworkObjectId == npcNetworkObjectId)
+                {
+                    target = npc;
+                    break;
+                }
+            }
+
+            if (target == null || target.IsFemale.Value || target.OwnerId.Value != OwnerClientId)
+            {
+                return;
+            }
+
+            if (!assign)
+            {
+                target.ServerRemoveGuard();
+                return;
+            }
+
+            if (target.GuardAssigned.Value)
+            {
+                return;
+            }
+
+            int assignedCount = 0;
+            bool[] usedSlots = new bool[GateAssignmentRules.MaxGuardCount];
+            for (int i = 0; i < npcs.Length; i++)
+            {
+                NetNpc npc = npcs[i];
+                if (npc == null || !npc.IsSpawned || npc.IsFemale.Value ||
+                    npc.OwnerId.Value != OwnerClientId || !npc.GuardAssigned.Value)
+                {
+                    continue;
+                }
+
+                assignedCount++;
+                int slot = npc.ServerGuardSlotIndex;
+                if (slot >= 0 && slot < usedSlots.Length)
+                {
+                    usedSlots[slot] = true;
+                }
+            }
+
+            if (assignedCount >= GateAssignmentRules.MaxGuardCount)
+            {
+                return;
+            }
+
+            int freeSlot = -1;
+            for (int i = 0; i < usedSlots.Length; i++)
+            {
+                if (!usedSlots[i])
+                {
+                    freeSlot = i;
+                    break;
+                }
+            }
+
+            if (freeSlot < 0)
+            {
+                return;
+            }
+
+            target.ServerTryAssignGuard(freeSlot);
         }
 
         /// <summary>
@@ -785,6 +978,63 @@ namespace Civilization.Net
             }
 
             return nearest;
+        }
+
+        private NetNpc FindNearestAttackableGuard()
+        {
+            NetNpc nearest = null;
+            float nearestDistanceSquared = NetCombatRules.AttackRange * NetCombatRules.AttackRange;
+            Vector3 origin = transform.position;
+            NetNpc[] npcs = FindObjectsByType<NetNpc>(FindObjectsInactive.Exclude);
+
+            for (int i = 0; i < npcs.Length; i++)
+            {
+                NetNpc npc = npcs[i];
+                if (npc == null || !npc.IsSpawned || !npc.ServerCanBeAttackedBy(OwnerClientId))
+                {
+                    continue;
+                }
+
+                if (!IsTargetInFront(npc.transform.position))
+                {
+                    continue;
+                }
+
+                float distanceSquared = (npc.transform.position - origin).sqrMagnitude;
+                if (distanceSquared > nearestDistanceSquared)
+                {
+                    continue;
+                }
+
+                nearest = npc;
+                nearestDistanceSquared = distanceSquared;
+            }
+
+            return nearest;
+        }
+
+        private static string GetGuardStateDisplay(NetNpc guard)
+        {
+            if (guard == null)
+            {
+                return "None";
+            }
+
+            switch (guard.Mode)
+            {
+                case NetNpc.GuardMode.Idle:
+                    return "Home";
+                case NetNpc.GuardMode.Guarding:
+                    return "Guarding";
+                case NetNpc.GuardMode.Chasing:
+                    return "Chasing";
+                case NetNpc.GuardMode.Returning:
+                    return "Returning";
+                case NetNpc.GuardMode.Down:
+                    return "Down";
+                default:
+                    return guard.Mode.ToString();
+            }
         }
 
         private bool IsTargetInFront(Vector3 targetPosition)
@@ -1082,6 +1332,8 @@ namespace Civilization.Net
                 lineY += rowHeight;
             }
 
+            DrawGatePanel();
+
             if (!_showHelpPanel)
             {
                 return;
@@ -1096,6 +1348,13 @@ namespace Civilization.Net
                               landManager.CountOwnedBy(OwnerClientId) > 0;
             List<Vector3> npcHousePositions = new List<Vector3>();
             List<string> gatherResources = new List<string>();
+            int guardCount = 0;
+            int guardActive = 0;
+            int guardDown = 0;
+            int guardIdle = 0;
+            float guardHealthTotal = 0f;
+            float guardMaxHealthTotal = 0f;
+            NetNpc firstGuard = null;
             NetNpc[] npcs = FindObjectsByType<NetNpc>(FindObjectsInactive.Exclude);
             for (int i = 0; i < npcs.Length; i++)
             {
@@ -1123,6 +1382,30 @@ namespace Civilization.Net
 
                 if (!npc.IsFemale.Value)
                 {
+                    if (!npc.GuardAssigned.Value)
+                    {
+                        continue;
+                    }
+
+                    guardCount++;
+                    if (firstGuard == null)
+                    {
+                        firstGuard = npc;
+                    }
+                    guardHealthTotal += npc.GuardHealth.Value;
+                    guardMaxHealthTotal += npc.GuardMaxHealth.Value;
+                    if (npc.GuardIsDown.Value || npc.Mode == NetNpc.GuardMode.Down)
+                    {
+                        guardDown++;
+                    }
+                    else if (npc.Mode == NetNpc.GuardMode.Idle)
+                    {
+                        guardIdle++;
+                    }
+                    else
+                    {
+                        guardActive++;
+                    }
                     continue;
                 }
 
@@ -1137,8 +1420,20 @@ namespace Civilization.Net
             string gatherResource = gatherResources.Count > 0
                 ? string.Join(", ", gatherResources)
                 : "None";
+            string guardState = "None";
+            if (guardCount == 1 && firstGuard != null)
+            {
+                guardState = GetGuardStateDisplay(firstGuard);
+            }
+            else if (guardCount > 0)
+            {
+                guardState = $"{guardActive} active, {guardDown} down, {guardIdle} home";
+            }
+            string guardHp = guardCount > 0
+                ? $"{guardHealthTotal:0}/{guardMaxHealthTotal:0}"
+                : "None";
             float panelHeight = 24f + 22f + HelpKeyLines.Length * panelRowHeight + 10f + 22f +
-                                9 * panelRowHeight + (showLastAction ? 40f : 0f) + 8f;
+                                12 * panelRowHeight + (showLastAction ? 40f : 0f) + 8f;
             float panelX = x - panelWidth - 10f;
             float panelY = 20f;
             GUI.Box(new Rect(panelX, panelY, panelWidth, panelHeight), "Help & Status");
@@ -1192,6 +1487,18 @@ namespace Civilization.Net
                 new Rect(panelX + 10f, panelLineY, panelWidth - 20f, panelRowHeight),
                 $"Gather resource: {gatherResource}");
             panelLineY += panelRowHeight;
+            GUI.Label(
+                new Rect(panelX + 10f, panelLineY, panelWidth - 20f, panelRowHeight),
+                $"Guards: {guardCount}/{GateAssignmentRules.MaxGuardCount}");
+            panelLineY += panelRowHeight;
+            GUI.Label(
+                new Rect(panelX + 10f, panelLineY, panelWidth - 20f, panelRowHeight),
+                $"Guard state: {guardState}");
+            panelLineY += panelRowHeight;
+            GUI.Label(
+                new Rect(panelX + 10f, panelLineY, panelWidth - 20f, panelRowHeight),
+                $"Guard HP: {guardHp}");
+            panelLineY += panelRowHeight;
             if (showLastAction)
             {
                 if (_helpMessageStyle == null)
@@ -1203,6 +1510,97 @@ namespace Civilization.Net
                     new Rect(panelX + 10f, panelLineY, panelWidth - 20f, 40f),
                     _lastActionMessage,
                     _helpMessageStyle);
+            }
+        }
+
+        private void DrawGatePanel()
+        {
+            if (!_showGatePanel)
+            {
+                return;
+            }
+
+            if (!TryGetOwnGateFrame(out GateFrame frame) ||
+                !GateAssignmentRules.IsNearGate(transform.position, frame, GateInteractionRange))
+            {
+                CloseGatePanel();
+                return;
+            }
+
+            List<NetNpc> males = new List<NetNpc>();
+            NetNpc[] npcs = FindObjectsByType<NetNpc>(
+                FindObjectsInactive.Exclude,
+                FindObjectsSortMode.None);
+            int assignedCount = 0;
+            for (int i = 0; i < npcs.Length; i++)
+            {
+                NetNpc npc = npcs[i];
+                if (npc == null || !npc.IsSpawned || npc.IsFemale.Value ||
+                    npc.OwnerId.Value != OwnerClientId)
+                {
+                    continue;
+                }
+
+                males.Add(npc);
+                if (npc.GuardAssigned.Value)
+                {
+                    assignedCount++;
+                }
+            }
+
+            const float width = 380f;
+            float height = 100f + Mathf.Max(1, males.Count) * 28f;
+            Rect panel = new Rect(Screen.width * 0.5f - width * 0.5f, 96f, width, height);
+            GUI.Box(panel, "Gate Guards (P to close)");
+
+            float labelX = panel.x + 16f;
+            float buttonX = panel.x + width - 122f;
+            float rowY = panel.y + 30f;
+            float rowWidth = width - 32f;
+            GUI.Label(
+                new Rect(labelX, rowY, rowWidth, 24f),
+                $"Guards: {assignedCount}/{GateAssignmentRules.MaxGuardCount}");
+            rowY += 26f;
+
+            if (males.Count == 0)
+            {
+                GUI.Label(new Rect(labelX, rowY, rowWidth, 24f), "No male NPCs");
+                return;
+            }
+
+            for (int i = 0; i < males.Count; i++)
+            {
+                NetNpc male = males[i];
+                string displayName = male.DisplayName.Value.ToString();
+                if (string.IsNullOrEmpty(displayName))
+                {
+                    displayName = $"Male NPC {male.NpcId.Value}";
+                }
+
+                bool assigned = male.GuardAssigned.Value;
+                GUI.Label(new Rect(labelX, rowY, buttonX - labelX - 8f, 24f), displayName);
+                if (assigned)
+                {
+                    if (GUI.Button(new Rect(buttonX, rowY, 106f, 24f), "Remove"))
+                    {
+                        RequestSetGuardRpc(male.NetworkObjectId, false);
+                    }
+                }
+                else if (assignedCount < GateAssignmentRules.MaxGuardCount)
+                {
+                    if (GUI.Button(new Rect(buttonX, rowY, 106f, 24f), "Assign"))
+                    {
+                        RequestSetGuardRpc(male.NetworkObjectId, true);
+                    }
+                }
+                else
+                {
+                    GUI.enabled = false;
+                    GUI.Button(new Rect(buttonX, rowY, 106f, 24f), "Full");
+                    GUI.enabled = true;
+                }
+
+                rowY += 28f;
             }
         }
     }
