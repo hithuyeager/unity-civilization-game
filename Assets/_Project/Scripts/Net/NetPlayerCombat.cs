@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using Civilization.Core;
 using Civilization.Player;
 using Civilization.World;
+using Unity.Collections;
 using Unity.Netcode;
 using UnityEngine;
 using UnityEngine.InputSystem;
@@ -27,6 +28,7 @@ namespace Civilization.Net
         private const float CastMoveTolerance = 0.1f;
         private const float CastJumpTolerance = 0.08f;
         private const float WildCaptureRange = 4f;
+        private const float BossCaptureRange = 6f;
         private const float HorseCaptureHpThreshold = 0.35f;
         private const float HorseCaptureSuccessChance = 0.7f;
         private const float CaptureMessageSeconds = 3f;
@@ -62,6 +64,18 @@ namespace Civilization.Net
             default,
             NetworkVariableReadPermission.Everyone,
             NetworkVariableWritePermission.Server);
+
+        private readonly NetworkList<FixedString64Bytes> _capturedBossIds =
+            new NetworkList<FixedString64Bytes>(
+                default,
+                NetworkVariableReadPermission.Everyone,
+                NetworkVariableWritePermission.Server);
+
+        private readonly NetworkList<FixedString64Bytes> _capturedBossNames =
+            new NetworkList<FixedString64Bytes>(
+                default,
+                NetworkVariableReadPermission.Everyone,
+                NetworkVariableWritePermission.Server);
 
         private string _captureMessage;
         private float _captureMessageUntil;
@@ -197,6 +211,8 @@ namespace Civilization.Net
             _isTeleportCasting = false;
             _teleportCastRemaining.Value = 0f;
             _capturedSpecies.Clear();
+            _capturedBossIds.Clear();
+            _capturedBossNames.Clear();
             _isMounted.Value = false;
         }
 
@@ -483,22 +499,49 @@ namespace Civilization.Net
 
             NetWildMonster nearestAny = null;
             NetWildMonster nearestCapturable = null;
-            float rangeSqr = WildCaptureRange * WildCaptureRange;
-            float nearestAnySqr = rangeSqr;
-            float nearestCapturableSqr = rangeSqr;
+            float wildRangeSqr = WildCaptureRange * WildCaptureRange;
+            float nearestAnySqr = float.PositiveInfinity;
+            float nearestCapturableSqr = float.PositiveInfinity;
+            NetWildMonster nearestBoss = null;
+            NetWildMonster nearestCapturableBoss = null;
+            float bossRangeSqr = BossCaptureRange * BossCaptureRange;
+            float nearestBossSqr = float.PositiveInfinity;
+            float nearestCapturableBossSqr = float.PositiveInfinity;
             Vector3 origin = transform.position;
             NetWildMonster[] monsters = FindObjectsByType<NetWildMonster>(FindObjectsInactive.Exclude);
 
             for (int i = 0; i < monsters.Length; i++)
             {
                 NetWildMonster monster = monsters[i];
-                if (monster == null || !monster.IsSpawned || !monster.IsAlive || monster.IsBoss)
+                if (monster == null || !monster.IsSpawned || !monster.IsAlive)
                 {
                     continue;
                 }
 
                 float distanceSquared = (monster.transform.position - origin).sqrMagnitude;
-                if (distanceSquared > rangeSqr)
+                if (monster.IsBoss)
+                {
+                    if (distanceSquared > bossRangeSqr)
+                    {
+                        continue;
+                    }
+
+                    if (distanceSquared <= nearestBossSqr)
+                    {
+                        nearestBossSqr = distanceSquared;
+                        nearestBoss = monster;
+                    }
+
+                    if (monster.CanBeBossCaptured() && distanceSquared <= nearestCapturableBossSqr)
+                    {
+                        nearestCapturableBossSqr = distanceSquared;
+                        nearestCapturableBoss = monster;
+                    }
+
+                    continue;
+                }
+
+                if (distanceSquared > wildRangeSqr)
                 {
                     continue;
                 }
@@ -519,8 +562,22 @@ namespace Civilization.Net
                 }
             }
 
+            if (nearestCapturableBoss != null &&
+                (nearestCapturable == null || nearestCapturableBossSqr < nearestCapturableSqr))
+            {
+                AttemptCaptureBoss(nearestCapturableBoss);
+                return;
+            }
+
             if (nearestCapturable == null)
             {
+                if (nearestBoss != null &&
+                    (nearestAny == null || nearestBossSqr < nearestAnySqr))
+                {
+                    ShowBossCaptureRefusal(nearestBoss);
+                    return;
+                }
+
                 if (nearestAny != null &&
                     nearestAny.Species == Civilization.Monsters.MonsterSpecies.Horse)
                 {
@@ -550,6 +607,85 @@ namespace Civilization.Net
 
             _capturedSpecies.Add((int)species);
             ShowCaptureMessageRpc($"Captured {NetCombatRules.GetDisplayName(species)}!");
+        }
+
+        private void AttemptCaptureBoss(NetWildMonster boss)
+        {
+            if (boss == null || !boss.IsBoss || !boss.IsAlive)
+            {
+                return;
+            }
+
+            string bossId = boss.BossId;
+            if (string.IsNullOrWhiteSpace(bossId) && boss.BossDefinition != null)
+            {
+                bossId = boss.BossDefinition.Id;
+            }
+
+            bossId = bossId != null ? bossId.Trim() : string.Empty;
+            if (string.IsNullOrEmpty(bossId))
+            {
+                ShowCaptureMessageRpc("Cannot capture this boss.");
+                return;
+            }
+
+            if (HasCapturedBoss(bossId))
+            {
+                ShowCaptureMessageRpc("Boss is already captured.");
+                return;
+            }
+
+            string displayName = GetBossDisplayName(boss);
+            if (!boss.TryCaptureBoss())
+            {
+                ShowBossCaptureRefusal(boss);
+                return;
+            }
+
+            _capturedBossIds.Add(new FixedString64Bytes(bossId));
+            _capturedBossNames.Add(new FixedString64Bytes(displayName));
+            ShowCaptureMessageRpc($"Captured {displayName}!");
+        }
+
+        private bool HasCapturedBoss(string bossId)
+        {
+            for (int i = 0; i < _capturedBossIds.Count; i++)
+            {
+                if (string.Equals(
+                        _capturedBossIds[i].ToString(),
+                        bossId,
+                        System.StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static string GetBossDisplayName(NetWildMonster boss)
+        {
+            string displayName = boss != null ? boss.BossDisplayName : string.Empty;
+            if (string.IsNullOrWhiteSpace(displayName) &&
+                boss != null &&
+                boss.BossDefinition != null)
+            {
+                displayName = boss.BossDefinition.DisplayName;
+            }
+
+            if (string.IsNullOrWhiteSpace(displayName) && boss != null)
+            {
+                displayName = boss.BossId;
+            }
+
+            return string.IsNullOrWhiteSpace(displayName) ? "Boss" : displayName.Trim();
+        }
+
+        private void ShowBossCaptureRefusal(NetWildMonster boss)
+        {
+            string displayName = GetBossDisplayName(boss);
+            float threshold = boss != null ? boss.BossCaptureThreshold : 0.35f;
+            ShowCaptureMessageRpc($"Weaken the {displayName} below {threshold * 100f:0.#}% HP first");
         }
 
         private bool CanCaptureHorse(NetWildMonster horse)
@@ -1300,6 +1436,26 @@ namespace Civilization.Net
             }
         }
 
+        private string GetCapturedBossNames()
+        {
+            if (_capturedBossNames.Count == 0)
+            {
+                return "None";
+            }
+
+            List<string> names = new List<string>(_capturedBossNames.Count);
+            for (int i = 0; i < _capturedBossNames.Count; i++)
+            {
+                string name = _capturedBossNames[i].ToString();
+                if (!string.IsNullOrWhiteSpace(name))
+                {
+                    names.Add(name);
+                }
+            }
+
+            return names.Count > 0 ? string.Join(", ", names) : "None";
+        }
+
         private void OnGUI()
         {
             if (!IsSpawned || !IsOwner)
@@ -1315,7 +1471,8 @@ namespace Civilization.Net
             bool showCast = _teleportCastRemaining.Value > 0f;
             bool showMessage = !string.IsNullOrEmpty(_captureMessage) && Time.time < _captureMessageUntil;
             bool showClanMessage = !string.IsNullOrEmpty(_clanMessage) && Time.time < _clanMessageUntil;
-            float height = 24f + 110f + (showCast ? 22f : 0f) + (showMessage ? 22f : 0f) +
+            string capturedBossNames = GetCapturedBossNames();
+            float height = 24f + 132f + (showCast ? 22f : 0f) + (showMessage ? 22f : 0f) +
                            (showClanMessage ? 22f : 0f) + resourceCount * rowHeight + 8f;
             GUI.Box(new Rect(x, y, width, height), "Player");
 
@@ -1336,6 +1493,10 @@ namespace Civilization.Net
             GUI.Label(
                 new Rect(x + 10f, lineY, width - 20f, 22f),
                 $"Captured: {_capturedSpecies.Count}");
+            lineY += 22f;
+            GUI.Label(
+                new Rect(x + 10f, lineY, width - 20f, 22f),
+                $"Captured bosses: {capturedBossNames}");
             lineY += 22f;
             int ownedHorses = _builder != null ? _builder.OwnedHorseCount : 0;
             string stableStatus = _builder != null && _builder.HasStable ? "Stable" : "No Stable";
@@ -1477,7 +1638,7 @@ namespace Civilization.Net
                 ? $"{guardHealthTotal:0}/{guardMaxHealthTotal:0}"
                 : "None";
             float panelHeight = 24f + 22f + HelpKeyLines.Length * panelRowHeight + 10f + 22f +
-                                12 * panelRowHeight + (showLastAction ? 40f : 0f) + 8f;
+                                13 * panelRowHeight + (showLastAction ? 40f : 0f) + 8f;
             float panelX = x - panelWidth - 10f;
             float panelY = 20f;
             GUI.Box(new Rect(panelX, panelY, panelWidth, panelHeight), "Help & Status");
@@ -1510,6 +1671,10 @@ namespace Civilization.Net
             GUI.Label(
                 new Rect(panelX + 10f, panelLineY, panelWidth - 20f, panelRowHeight),
                 $"Captured monsters: {_capturedSpecies.Count}");
+            panelLineY += panelRowHeight;
+            GUI.Label(
+                new Rect(panelX + 10f, panelLineY, panelWidth - 20f, panelRowHeight),
+                $"Captured bosses: {capturedBossNames}");
             panelLineY += panelRowHeight;
             GUI.Label(
                 new Rect(panelX + 10f, panelLineY, panelWidth - 20f, panelRowHeight),

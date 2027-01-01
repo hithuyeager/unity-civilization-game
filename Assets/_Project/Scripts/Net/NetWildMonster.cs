@@ -137,6 +137,27 @@ namespace Civilization.Net
             _maxHp.Value > 0f &&
             (double)_hp.Value / _maxHp.Value <= (double)CaptureThreshold;
 
+        public float BossCaptureThreshold => _configuredBoss != null
+            ? Mathf.Clamp01(_configuredBoss.CaptureThreshold)
+            : CaptureThreshold;
+
+        public bool CanBeBossCaptured()
+        {
+            if (!IsServer ||
+                !IsSpawned ||
+                !IsBoss ||
+                _isDead ||
+                _isCaptured ||
+                _maxHp.Value <= 0f ||
+                _hp.Value <= 0f)
+            {
+                return false;
+            }
+
+            double ratio = (double)_hp.Value / _maxHp.Value;
+            return ratio < (double)BossCaptureThreshold;
+        }
+
         public bool IsHorseCapturable(float hpThreshold)
         {
             if (!IsServer ||
@@ -210,6 +231,29 @@ namespace Civilization.Net
             _isFleeing = false;
             _isWindingUp = false;
             _target = null;
+            if (NetworkObject != null && NetworkObject.IsSpawned)
+            {
+                NetworkObject.Despawn(true);
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// Server-only boss capture entry point. Removes the boss immediately so no other player can capture it.
+        /// </summary>
+        public bool TryCaptureBoss()
+        {
+            if (!CanBeBossCaptured())
+            {
+                return false;
+            }
+
+            _isCaptured = true;
+            _isFleeing = false;
+            _isWindingUp = false;
+            _target = null;
+            _bossAttackTimer = 0f;
             if (NetworkObject != null && NetworkObject.IsSpawned)
             {
                 NetworkObject.Despawn(true);
