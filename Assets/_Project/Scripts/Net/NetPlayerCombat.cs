@@ -35,6 +35,12 @@ namespace Civilization.Net
         private const float ClanMessageSeconds = 4f;
         private const float ActionMessageSeconds = 4f;
         private const float GateInteractionRange = 5f;
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+        private const int TestSpawnDog = 1;
+        private const int TestSpawnBird = 2;
+        private const int TestSpawnHorse = 3;
+        private const int TestSpawnBoss = 4;
+#endif
 
         private static readonly string[] HelpKeyLines =
         {
@@ -57,6 +63,12 @@ namespace Civilization.Net
             "R - Repair nearest wall",
             "U - Upgrade clan",
             "P - Gate guard assignments",
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+            "F1 - Test spawn Dog (host)",
+            "F2 - Test spawn Bird (host)",
+            "F3 - Test spawn Horse (host)",
+            "F4 - Test spawn next ground boss (host)",
+#endif
             "H - Toggle help panel"
         };
 
@@ -353,6 +365,28 @@ namespace Civilization.Net
                 RequestToggleMountRpc();
             }
 
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+            if (keyboard.f1Key.wasPressedThisFrame)
+            {
+                RequestTestSpawnRpc(TestSpawnDog);
+            }
+
+            if (keyboard.f2Key.wasPressedThisFrame)
+            {
+                RequestTestSpawnRpc(TestSpawnBird);
+            }
+
+            if (keyboard.f3Key.wasPressedThisFrame)
+            {
+                RequestTestSpawnRpc(TestSpawnHorse);
+            }
+
+            if (keyboard.f4Key.wasPressedThisFrame)
+            {
+                RequestTestSpawnRpc(TestSpawnBoss);
+            }
+#endif
+
             if (keyboard.hKey.wasPressedThisFrame)
             {
                 _showHelpPanel = !_showHelpPanel;
@@ -379,6 +413,30 @@ namespace Civilization.Net
                     OpenGatePanel();
                 }
             }
+        }
+
+        [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
+        private void RequestTestSpawnRpc(int spawnKind)
+        {
+            if (!IsServer || !IsSpawned)
+            {
+                return;
+            }
+
+            NetworkManager manager = NetworkManager.Singleton;
+            if (manager == null || !manager.IsHost || OwnerClientId != manager.LocalClientId)
+            {
+                return;
+            }
+
+            NetCombatSpawner spawner = FindAnyObjectByType<NetCombatSpawner>();
+            if (spawner == null)
+            {
+                Debug.LogError("[NetPlayerCombat] Test spawn failed: no NetCombatSpawner in the scene.");
+                return;
+            }
+
+            spawner.ServerTestSpawn(spawnKind, transform);
         }
 
         private bool TryGetOwnGateFrame(out GateFrame frame)

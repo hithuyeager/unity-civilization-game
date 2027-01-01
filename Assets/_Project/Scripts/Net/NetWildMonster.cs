@@ -21,6 +21,19 @@ namespace Civilization.Net
         private const float ReachedTargetSqr = 0.01f;
         private const float CaptureThreshold = 0.35f;
         private const float HabitatSampleSpacing = 0.5f;
+        private const float BossVisualScale = 5f;
+        private const float BossAttackRange = 6f;
+        private const float BossAttackInterval = 2.5f;
+        private const float BossAggroRange = 25f;
+        private const float BossLeashRange = 40f;
+        private const float BossChaseSpeed = 6f;
+
+        private enum BossState
+        {
+            Idle,
+            Chasing,
+            Returning
+        }
 
         public readonly struct WallSegment2D
         {
@@ -81,6 +94,7 @@ namespace Civilization.Net
         private float _configuredGiveUpRange = NetCombatRules.DogGiveUpRange;
         private float _configuredChaseSpeedMultiplier = NetCombatRules.DogChaseSpeedMultiplier;
         private float _configuredAttackCooldownSeconds = NetCombatRules.DogAttackCooldownSeconds;
+        private BossState _bossState = BossState.Idle;
         private Bounds _playfieldBounds;
         private bool _hasPlayfieldBounds;
 
@@ -254,6 +268,7 @@ namespace Civilization.Net
             _isWindingUp = false;
             _target = null;
             _bossAttackTimer = 0f;
+            _bossState = BossState.Idle;
             if (NetworkObject != null && NetworkObject.IsSpawned)
             {
                 NetworkObject.Despawn(true);
@@ -300,7 +315,7 @@ namespace Civilization.Net
         }
 
         /// <summary>
-        /// Server-only configuration for a stationary BossDefinition-driven boss.
+        /// Server-only configuration for an aggressive BossDefinition-driven boss.
         /// </summary>
         public void ConfigureBoss(BossDefinition definition)
         {
@@ -322,11 +337,11 @@ namespace Civilization.Net
             _configuredRoamingRadius = 0f;
             _configuredAttackDamage = Mathf.Max(0f, definition.AttackDamage);
             _configuredWindUpSeconds = 0.01f;
-            _configuredAttackRange = NetCombatRules.BossAttackRange;
-            _configuredChaseRange = 0f;
-            _configuredGiveUpRange = 0f;
-            _configuredChaseSpeedMultiplier = 0f;
-            _configuredAttackCooldownSeconds = NetCombatRules.BossAttackInterval;
+            _configuredAttackRange = BossAttackRange;
+            _configuredChaseRange = BossAggroRange;
+            _configuredGiveUpRange = BossLeashRange;
+            _configuredChaseSpeedMultiplier = 1f;
+            _configuredAttackCooldownSeconds = BossAttackInterval;
             _hasPlayfieldBounds = false;
         }
 
@@ -345,6 +360,7 @@ namespace Civilization.Net
         {
             _species.OnValueChanged += HandleSpeciesChanged;
             _hp.OnValueChanged += HandleHpChanged;
+            _isBoss.OnValueChanged += HandleBossChanged;
 
             if (IsServer)
             {
@@ -364,6 +380,8 @@ namespace Civilization.Net
                     _spawnPosition = transform.position;
                     _targetPosition = _spawnPosition;
                     _bossAttackTimer = 0f;
+                    _bossState = BossState.Idle;
+                    _target = null;
                 }
                 else
                 {
@@ -385,6 +403,7 @@ namespace Civilization.Net
         {
             _species.OnValueChanged -= HandleSpeciesChanged;
             _hp.OnValueChanged -= HandleHpChanged;
+            _isBoss.OnValueChanged -= HandleBossChanged;
             UnsubscribeLandEvents();
         }
 
@@ -561,6 +580,7 @@ namespace Civilization.Net
             _isWindingUp = false;
             _target = null;
             _bossAttackTimer = 0f;
+            _bossState = BossState.Idle;
             Defeated?.Invoke(this);
             if (NetworkObject != null && NetworkObject.IsSpawned)
             {
@@ -570,50 +590,123 @@ namespace Civilization.Net
 
         private void UpdateBossCombat(float deltaTime)
         {
-            float rangeSquared = NetCombatRules.BossAttackRange * NetCombatRules.BossAttackRange;
-            Vector3 position = transform.position;
-            NetPlayerCombat[] players = FindObjectsByType<NetPlayerCombat>(FindObjectsInactive.Exclude);
-            bool anyPlayerInRange = false;
-            for (int i = 0; i < players.Length; i++)
+            Vector3 home = new Vector3(_spawnPosition.x, _groundY, _spawnPosition.z);
+            if (_bossState == BossState.Returning)
             {
-                NetPlayerCombat player = players[i];
-                if (player == null || !player.IsSpawned || !player.IsAlive)
-                {
-                    continue;
-                }
-
-                if ((player.transform.position - position).sqrMagnitude <= rangeSquared)
-                {
-                    anyPlayerInRange = true;
-                    break;
-                }
+                UpdateBossReturning(home, deltaTime);
+                return;
             }
 
-            if (!anyPlayerInRange)
+            if (FlatDistance(transform.position, home) > BossLeashRange)
             {
+                BeginBossReturn();
+                return;
+            }
+
+            NetPlayerCombat nearest = FindNearestLivingPlayer(BossAggroRange, out _);
+            if (nearest == null)
+            {
+                _target = null;
+                _bossState = BossState.Idle;
                 _bossAttackTimer = 0f;
                 return;
             }
 
-            _bossAttackTimer += deltaTime;
-            if (_bossAttackTimer < NetCombatRules.BossAttackInterval)
+            if (!ReferenceEquals(_target, nearest))
             {
+                _target = nearest;
+                _bossAttackTimer = 0f;
+            }
+
+            _bossState = BossState.Chasing;
+            Vector3 targetPosition = _target.transform.position;
+            float distance = FlatDistance(transform.position, targetPosition);
+            FaceTarget(targetPosition);
+
+            if (distance <= BossAttackRange)
+            {
+                _bossAttackTimer += deltaTime;
+                if (_bossAttackTimer >= BossAttackInterval)
+                {
+                    _bossAttackTimer = 0f;
+                    if (_target != null &&
+                        _target.IsAlive &&
+                        FlatDistance(transform.position, _target.transform.position) <= BossAttackRange)
+                    {
+                        _target.ApplyDamage(_configuredAttackDamage);
+                    }
+                }
+
                 return;
             }
 
             _bossAttackTimer = 0f;
-            for (int i = 0; i < players.Length; i++)
+            if (deltaTime <= 0f)
             {
-                NetPlayerCombat player = players[i];
-                if (player == null || !player.IsSpawned || !player.IsAlive)
+                return;
+            }
+
+            Vector3 chaseTarget = new Vector3(targetPosition.x, _groundY, targetPosition.z);
+            Vector3 nextPosition = Vector3.MoveTowards(
+                transform.position,
+                chaseTarget,
+                BossChaseSpeed * deltaTime);
+            nextPosition.y = _groundY;
+            Vector3 displacement = nextPosition - transform.position;
+            transform.position = nextPosition;
+            if (displacement.sqrMagnitude > 0.000001f)
+            {
+                transform.rotation = Quaternion.LookRotation(displacement);
+            }
+        }
+
+        private void BeginBossReturn()
+        {
+            _bossState = BossState.Returning;
+            _target = null;
+            _bossAttackTimer = 0f;
+            _isWindingUp = false;
+            _windUpRemaining = 0f;
+        }
+
+        private void UpdateBossReturning(Vector3 home, float deltaTime)
+        {
+            Vector3 position = transform.position;
+            float step = BossChaseSpeed * deltaTime;
+            float distance = FlatDistance(position, home);
+            if (distance <= Mathf.Max(0.05f, step))
+            {
+                Vector3 displacement = home - position;
+                displacement.y = 0f;
+                transform.position = home;
+                if (displacement.sqrMagnitude > 0.000001f)
                 {
-                    continue;
+                    transform.rotation = Quaternion.LookRotation(displacement);
                 }
 
-                if ((player.transform.position - position).sqrMagnitude <= rangeSquared)
+                _target = null;
+                _bossState = BossState.Idle;
+                _bossAttackTimer = 0f;
+                if (_hp.Value < _maxHp.Value)
                 {
-                    player.ApplyDamage(_configuredAttackDamage);
+                    _hp.Value = _maxHp.Value;
                 }
+
+                return;
+            }
+
+            if (step <= 0f)
+            {
+                return;
+            }
+
+            Vector3 nextPosition = Vector3.MoveTowards(position, home, step);
+            nextPosition.y = _groundY;
+            Vector3 movement = nextPosition - position;
+            transform.position = nextPosition;
+            if (movement.sqrMagnitude > 0.000001f)
+            {
+                transform.rotation = Quaternion.LookRotation(movement);
             }
         }
 
@@ -1238,7 +1331,8 @@ namespace Civilization.Net
             }
 
             MonsterSpecies species = Species;
-            bool useSphere = NetCombatRules.GetPrimitiveType(species) == PrimitiveType.Sphere;
+            bool isBoss = IsBoss;
+            bool useSphere = !isBoss && NetCombatRules.GetPrimitiveType(species) == PrimitiveType.Sphere;
             if (_cubeRenderer != null)
             {
                 _cubeRenderer.gameObject.SetActive(!useSphere);
@@ -1261,7 +1355,14 @@ namespace Civilization.Net
                 return;
             }
 
-            visual.localScale = NetCombatRules.GetVisualScale(species);
+            visual.localScale = isBoss
+                ? Vector3.one * BossVisualScale
+                : NetCombatRules.GetVisualScale(species);
+            if (isBoss)
+            {
+                return;
+            }
+
             Renderer renderer = visual.GetComponent<Renderer>();
             if (renderer == null)
             {
@@ -1290,6 +1391,11 @@ namespace Civilization.Net
         }
 
         private void HandleSpeciesChanged(int previousValue, int newValue)
+        {
+            ApplyPresentation();
+        }
+
+        private void HandleBossChanged(bool previousValue, bool newValue)
         {
             ApplyPresentation();
         }

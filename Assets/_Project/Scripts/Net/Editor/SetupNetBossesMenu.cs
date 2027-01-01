@@ -25,6 +25,8 @@ namespace Civilization.Net.Editor
         private const string DefinitionsFieldName = "bossDefinitions";
         private const string VisualCubeName = "VisualCube";
         private const string VisualSphereName = "VisualSphere";
+        private const string DragonMaterialPath = "Assets/_Project/Data/Bosses/Dragon.mat";
+        private const float BossVisualScale = 5f;
 
         [MenuItem("Tools/Setup Net Bosses")]
         public static void Setup()
@@ -103,11 +105,18 @@ namespace Civilization.Net.Editor
                 root.AddComponent<NetWildMonster>();
             }
 
-            EnsureVisualChild(root.transform, VisualCubeName, PrimitiveType.Cube);
+            Transform cubeChild = EnsureVisualChild(root.transform, VisualCubeName, PrimitiveType.Cube);
             EnsureVisualChild(root.transform, VisualSphereName, PrimitiveType.Sphere);
+
+            Material dragonMaterial = AssetDatabase.LoadAssetAtPath<Material>(DragonMaterialPath);
+            MeshRenderer cubeRenderer = cubeChild != null ? cubeChild.GetComponent<MeshRenderer>() : null;
+            if (cubeRenderer != null && dragonMaterial != null && cubeRenderer.sharedMaterial != dragonMaterial)
+            {
+                cubeRenderer.sharedMaterial = dragonMaterial;
+            }
         }
 
-        private static void EnsureVisualChild(Transform parent, string childName, PrimitiveType primitiveType)
+        private static Transform EnsureVisualChild(Transform parent, string childName, PrimitiveType primitiveType)
         {
             Transform child = parent.Find(childName);
             if (child == null ||
@@ -127,7 +136,10 @@ namespace Civilization.Net.Editor
 
             child.localPosition = Vector3.zero;
             child.localRotation = Quaternion.identity;
-            child.localScale = Vector3.one;
+            child.localScale = primitiveType == PrimitiveType.Cube
+                ? Vector3.one * BossVisualScale
+                : Vector3.one;
+            return child;
         }
 
         private static bool EnsureNetworkPrefabRegistered(GameObject prefab)
@@ -171,7 +183,6 @@ namespace Civilization.Net.Editor
 
                 string bossId = definition.Id?.Trim();
                 if (string.IsNullOrWhiteSpace(bossId) ||
-                    string.Equals(bossId, BossIds.Dragon, StringComparison.OrdinalIgnoreCase) ||
                     definitions.Contains(definition))
                 {
                     continue;
