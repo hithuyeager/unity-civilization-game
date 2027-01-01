@@ -18,6 +18,11 @@ namespace Civilization.Net
             ItemIds.Gold, ItemIds.Berries, ItemIds.HealingHerb
         };
 
+        private static readonly string[] RawResourceIds =
+        {
+            ItemIds.Water, ItemIds.Wood, ItemIds.Coal
+        };
+
         private NetworkList<int> _bag;
         private NetworkList<int> _clanStore;
 
@@ -66,6 +71,33 @@ namespace Civilization.Net
                 if (take <= 0) continue;
                 _clanStore[i] -= take;
                 _bag[i] += take;
+            }
+        }
+
+        /// <summary>
+        /// Server-only: removes 25% (floored) of each raw resource from this player's bag.
+        /// </summary>
+        public void ServerApplyDeathResourceLoss()
+        {
+            if (!IsServer || _bag == null)
+            {
+                return;
+            }
+
+            for (int i = 0; i < RawResourceIds.Length; i++)
+            {
+                int index = Array.IndexOf(Ids, RawResourceIds[i]);
+                if (index < 0 || index >= _bag.Count)
+                {
+                    continue;
+                }
+
+                int amount = _bag[index];
+                int loss = Mathf.FloorToInt(amount * 0.25f);
+                if (loss > 0)
+                {
+                    _bag[index] = amount - loss;
+                }
             }
         }
 

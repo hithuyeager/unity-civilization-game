@@ -21,6 +21,11 @@ namespace Civilization.Net
         private const float GroundProbeUp = 50f;
         private const float GroundProbeDown = 100f;
         private const float MaxEnergy = 100f;
+        private const float DodgeEnergyCost = 20f;
+        private const float DodgeSpeed = 20f;
+        private const float DodgeDuration = 0.18f;
+        private const float DodgeInvulnerabilitySeconds = 0.3f;
+        private const float DodgeCooldownSeconds = 0.8f;
         private const float BerryEnergyRestore = 20f;
         private const float HealingHerbHealthRestore = 25f;
         private const float HomeInteractRange = 3.5f;
@@ -92,6 +97,7 @@ namespace Civilization.Net
         private static readonly string[] HelpKeyLines =
         {
             "W/A/S/D - Move",
+            "Q / Alt - Dodge (20 Energy)",
             "E - Gather resource",
             "M - Deposit bag to clan store",
             "O - Withdraw clan store to bag",
@@ -219,6 +225,9 @@ namespace Civilization.Net
 
         private int _comboIndex;
         private float _lastAttackTime = float.NegativeInfinity;
+        private float _dodgeReadyTime = float.NegativeInfinity;
+        private float _dodgeEndTime = float.NegativeInfinity;
+        private float _dodgeInvulnerableUntil = float.NegativeInfinity;
         private float _respawnProtectedUntil = float.NegativeInfinity;
         private Vector3 _initialPosition;
         private bool _hasInitialPosition;
@@ -305,6 +314,7 @@ namespace Civilization.Net
             }
         }
         public bool IsRespawnProtected => Time.time < _respawnProtectedUntil;
+        public bool IsInvulnerable => Time.time < _dodgeInvulnerableUntil;
 
         public void ShowClanMessage(string message)
         {
@@ -356,6 +366,9 @@ namespace Civilization.Net
             _energy.Value = MaxEnergy;
             _comboIndex = 0;
             _lastAttackTime = float.NegativeInfinity;
+            _dodgeReadyTime = float.NegativeInfinity;
+            _dodgeEndTime = float.NegativeInfinity;
+            _dodgeInvulnerableUntil = float.NegativeInfinity;
             _respawnProtectedUntil = float.NegativeInfinity;
             _initialPosition = transform.position;
             _hasInitialPosition = true;
@@ -601,6 +614,13 @@ namespace Civilization.Net
             if (keyboard == null)
             {
                 return;
+            }
+
+            if (keyboard.qKey.wasPressedThisFrame ||
+                keyboard.leftAltKey.wasPressedThisFrame ||
+                keyboard.rightAltKey.wasPressedThisFrame)
+            {
+                RequestDodgeRpc();
             }
 
             if (keyboard.jKey.wasPressedThisFrame)
@@ -2037,9 +2057,63 @@ namespace Civilization.Net
         }
 
         [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
+        private void RequestDodgeRpc()
+        {
+            if (!IsServer || !IsSpawned || !IsAlive)
+            {
+                return;
+            }
+
+            if (_isMounted.Value || IsDragonMounted ||
+                (_mover != null && (_mover.IsMounted || _mover.IsDragonMounted)))
+            {
+                return;
+            }
+
+            if (Time.time < _dodgeReadyTime || _energy.Value < DodgeEnergyCost)
+            {
+                return;
+            }
+
+            _energy.Value = Mathf.Max(0f, _energy.Value - DodgeEnergyCost);
+            _dodgeInvulnerableUntil = Time.time + DodgeInvulnerabilitySeconds;
+            _dodgeReadyTime = Time.time + DodgeCooldownSeconds;
+            _dodgeEndTime = Time.time + DodgeDuration;
+            if (IsOwner)
+            {
+                StartLocalDodge();
+            }
+            else
+            {
+                PlayDodgeOwnerRpc();
+            }
+        }
+
+        [Rpc(SendTo.Owner, InvokePermission = RpcInvokePermission.Server)]
+        private void PlayDodgeOwnerRpc()
+        {
+            StartLocalDodge();
+        }
+
+        private void StartLocalDodge()
+        {
+            if (!IsOwner || _mover == null)
+            {
+                return;
+            }
+
+            _mover.StartDodge(_mover.GetDodgeDirection(), DodgeSpeed, DodgeDuration);
+        }
+
+        [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
         private void RequestAttackRpc()
         {
             if (!IsServer || !IsSpawned || !IsAlive || _isMounted.Value || IsDragonMounted)
+            {
+                return;
+            }
+
+            if (Time.time < _dodgeEndTime)
             {
                 return;
             }
@@ -2585,7 +2659,7 @@ namespace Civilization.Net
         /// </summary>
         public void ApplyDamage(float amount)
         {
-            if (!IsServer || !IsSpawned || !IsAlive || IsRespawnProtected || amount <= 0f ||
+            if (!IsServer || !IsSpawned || !IsAlive || IsRespawnProtected || IsInvulnerable || amount <= 0f ||
                 float.IsNaN(amount) || float.IsInfinity(amount))
             {
                 return;
@@ -2876,6 +2950,10 @@ namespace Civilization.Net
         private void RespawnAtHouse()
         {
             CancelTeleportCast();
+            if (_resourceGatherer != null)
+            {
+                _resourceGatherer.ServerApplyDeathResourceLoss();
+            }
             ServerSetMounted(false);
             ServerCleanupDragonPreserveTimers();
             Vector3 respawnPosition = ResolveRespawnPosition();
