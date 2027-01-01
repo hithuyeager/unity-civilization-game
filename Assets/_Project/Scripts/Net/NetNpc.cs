@@ -261,7 +261,7 @@ namespace Civilization.Net
 
         private void ServerTick()
         {
-            if (!EnsureRoutingReferences())
+            if (!EnsureRoutingReferences() || GuardAssigned.Value)
             {
                 return;
             }
@@ -831,7 +831,7 @@ namespace Civilization.Net
         /// </summary>
         public bool ServerCycleGatherResource()
         {
-            if (!IsServer || !IsGatherer())
+            if (!IsServer || !IsGatherer() || GuardAssigned.Value)
             {
                 return false;
             }
@@ -1354,12 +1354,12 @@ namespace Civilization.Net
                 if (GuardState.Value != (int)GuardMode.Down)
                 {
                     CancelGuardStateServer();
-                    SnapGuardToPostServer();
+                    SnapGuardToPostIfNeeded();
                     GuardState.Value = (int)GuardMode.Down;
                 }
-                else if (FlatDistance(transform.position, _guardPostPosition) > 0.001f)
+                else
                 {
-                    SnapGuardToPostServer();
+                    SnapGuardToPostIfNeeded();
                 }
                 return;
             }
@@ -1367,7 +1367,7 @@ namespace Civilization.Net
             if (GuardState.Value == (int)GuardMode.Down)
             {
                 CancelGuardStateServer();
-                SnapGuardToPostServer();
+                SnapGuardToPostIfNeeded();
                 GuardState.Value = (int)GuardMode.Guarding;
             }
 
@@ -1406,7 +1406,7 @@ namespace Civilization.Net
                 return;
             }
 
-            SnapGuardToPostServer();
+            SnapGuardToPostIfNeeded();
             if (FindGuardTarget())
             {
                 _guardReturning = false;
@@ -1417,6 +1417,22 @@ namespace Civilization.Net
             {
                 GuardState.Value = (int)GuardMode.Guarding;
             }
+        }
+
+        private void SnapGuardToPostIfNeeded()
+        {
+            if (!_guardHasPost || IsGuardAtPostServer())
+            {
+                return;
+            }
+
+            SnapGuardToPostServer();
+        }
+
+        private bool IsGuardAtPostServer()
+        {
+            return FlatDistance(transform.position, _guardPostPosition) <= 0.001f &&
+                   Quaternion.Angle(transform.rotation, _guardPostRotation) <= 0.01f;
         }
 
         private void UpdateGuardChase(Vector3 currentPosition, Vector3 targetPosition, float deltaTime)
@@ -1477,35 +1493,6 @@ namespace Civilization.Net
 
         private void UpdateGuardReturn(Vector3 currentPosition, float deltaTime)
         {
-            if (_guardReturning && _path.Count > 0)
-            {
-                float step = GuardMoveSpeed * deltaTime;
-                if (step <= 0f)
-                {
-                    return;
-                }
-
-                Vector3 waypoint = _path[0];
-                Vector3 current = new Vector3(transform.position.x, _guardPostPosition.y, transform.position.z);
-                Vector3 target = new Vector3(waypoint.x, _guardPostPosition.y, waypoint.z);
-                Vector3 next = Vector3.MoveTowards(current, target, step);
-                if ((next - current).sqrMagnitude > 0.0000001f)
-                {
-                    SetGuardPositionAndFacing(next, current, target);
-                }
-
-                if (FlatDistance(next, target) <= Mathf.Max(arrivalDistance, 0.05f))
-                {
-                    _path.RemoveAt(0);
-                }
-
-                if (GuardState.Value != (int)GuardMode.Returning)
-                {
-                    GuardState.Value = (int)GuardMode.Returning;
-                }
-                return;
-            }
-
             Vector3 postPosition = _guardPostPosition;
             if (FlatDistance(currentPosition, postPosition) <= 0.001f)
             {
@@ -1654,12 +1641,22 @@ namespace Civilization.Net
             return bestMonster != null || bestPlayer != null;
         }
 
-        private static bool IsGuardMonsterTarget(NetWildMonster monster)
+        private bool IsGuardMonsterTarget(NetWildMonster monster)
         {
-            return monster != null &&
-                   monster.IsSpawned &&
-                   monster.IsAlive &&
-                   monster.Species == MonsterSpecies.Dog;
+            if (monster == null ||
+                !monster.IsSpawned ||
+                !monster.IsAlive ||
+                monster.Species != MonsterSpecies.Dog)
+            {
+                return false;
+            }
+
+            if (monster.IsGateDisplay && monster.GateDefenseOwnerClientId == OwnerId.Value)
+            {
+                return false;
+            }
+
+            return true;
         }
 
         private bool IsGuardPlayerTarget(NetPlayerCombat player)
@@ -1713,7 +1710,7 @@ namespace Civilization.Net
                 return false;
             }
 
-            if (IsOwnedByOwner(_grid.WorldToHex(to)))
+            if (_land.TryGetOwner(_grid.WorldToHex(to), out _))
             {
                 return false;
             }
@@ -1723,12 +1720,7 @@ namespace Civilization.Net
 
         private bool IsGuardPathBlocked(Vector3 from, Vector3 to)
         {
-            if (_guardWallsDirty)
-            {
-                RefreshGuardWallSegments();
-            }
-
-            return NetWildMonster.IsPathBlockedByWalls(_guardWallSegments, from, to);
+            return _land != null && _land.ServerIsMovementBlockedByWall(from, to);
         }
 
         private void RefreshGuardWallSegments()
@@ -1876,6 +1868,7 @@ namespace Civilization.Net
             _guardTargetPlayer = null;
             _guardCooldownRemaining = 0f;
             _guardReturning = true;
+            _path.Clear();
         }
 
         private void CancelGuardStateServer()

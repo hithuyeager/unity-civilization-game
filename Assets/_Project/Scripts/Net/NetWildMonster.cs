@@ -1352,7 +1352,7 @@ namespace Civilization.Net
                     monster == this ||
                     !monster.IsSpawned ||
                     !monster.IsAlive ||
-                    monster.IsGateDisplay)
+                    IsSameOwnerGateUnit(monster, ownerClientId))
                 {
                     continue;
                 }
@@ -1385,6 +1385,13 @@ namespace Civilization.Net
             }
 
             return false;
+        }
+
+        private static bool IsSameOwnerGateUnit(NetWildMonster monster, ulong ownerClientId)
+        {
+            return monster != null &&
+                   monster.IsGateDisplay &&
+                   monster.GateDefenseOwnerClientId == ownerClientId;
         }
 
         private bool IsGateTargetLiving()
