@@ -273,7 +273,7 @@ namespace Civilization.Net
                 NetWildMonster monster = monsters[i];
                 if (monster == null ||
                     !monster.IsSpawned ||
-                    monster.GateDefenseOwnerClientId != _ownerId)
+                    monster.GateDefenseOwnerKey != _ownerId)
                 {
                     continue;
                 }
@@ -441,7 +441,8 @@ namespace Civilization.Net
             for (int i = 0; i < players.Length; i++)
             {
                 NetPlayerCombat player = players[i];
-                if (player != null && player.IsSpawned && player.OwnerClientId == _ownerId)
+                if (player != null && player.IsSpawned &&
+                    NetPlayerIdentity.ResolveOwnerKey(player) == _ownerId)
                 {
                     return player;
                 }
@@ -574,7 +575,7 @@ namespace Civilization.Net
                 NetWildMonster monster = monsters[i];
                 if (monster == null ||
                     !monster.IsSpawned ||
-                    monster.GateDefenseOwnerClientId != _ownerId)
+                    monster.GateDefenseOwnerKey != _ownerId)
                 {
                     continue;
                 }
@@ -686,7 +687,7 @@ namespace Civilization.Net
         /// <summary>
         /// Server-only damage entry point used by player melee, guards and the gate Dragon.
         /// </summary>
-        public void TakeDamage(float amount, ulong attackerClientId)
+        public void TakeDamage(float amount, ulong attackerOwnerKey)
         {
             if (!IsServer || !IsSpawned || _isDead || !IsFinite(amount) || amount <= 0f)
             {

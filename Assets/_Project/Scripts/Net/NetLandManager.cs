@@ -542,7 +542,8 @@ namespace Civilization.Net
                     out rejection);
             }
 
-            if (gatherer == null || !gatherer.IsSpawned || gatherer.OwnerClientId != buyerId)
+            if (gatherer == null || !gatherer.IsSpawned ||
+                NetPlayerIdentity.ResolveOwnerKey(gatherer) != buyerId)
             {
                 return RejectBuy(
                     buyerId,
@@ -694,7 +695,8 @@ namespace Civilization.Net
                 return false;
             }
 
-            if (gatherer == null || !gatherer.IsSpawned || gatherer.OwnerClientId != ownerId)
+            if (gatherer == null || !gatherer.IsSpawned ||
+                NetPlayerIdentity.ResolveOwnerKey(gatherer) != ownerId)
             {
                 return false;
             }

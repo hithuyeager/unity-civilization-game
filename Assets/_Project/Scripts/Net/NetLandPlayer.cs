@@ -35,6 +35,9 @@ namespace Civilization.Net
 
         public int ClanLevel => _clanLevel.Value;
 
+        private NetPlayerIdentity _identity;
+        private ulong OwnOwnerKey => NetPlayerIdentity.ResolveOwnerKey(this);
+
         public int ServerGetClanLevel()
         {
             return _clanLevel.Value;
@@ -51,7 +54,7 @@ namespace Civilization.Net
                     continue;
                 }
 
-                if (player.NetworkObject.OwnerClientId == ownerId)
+                if (NetPlayerIdentity.ResolveOwnerKey(player) == ownerId)
                 {
                     clanLevel = player.ServerGetClanLevel();
                     return true;
@@ -73,6 +76,37 @@ namespace Civilization.Net
             if (IsServer)
             {
                 _clanLevel.Value = MinClanLevel;
+            }
+
+            _identity = GetComponent<NetPlayerIdentity>();
+            if (_identity != null)
+            {
+                _identity.OwnerKey.OnValueChanged += HandleOwnerKeyChanged;
+            }
+
+            NetLandWalls walls = FindAnyObjectByType<NetLandWalls>();
+            if (walls != null)
+            {
+                walls.ApplyGateCollisionForPlayer(this);
+            }
+        }
+
+        public override void OnNetworkDespawn()
+        {
+            if (_identity != null)
+            {
+                _identity.OwnerKey.OnValueChanged -= HandleOwnerKeyChanged;
+                _identity = null;
+            }
+
+            base.OnNetworkDespawn();
+        }
+
+        private void HandleOwnerKeyChanged(ulong previousOwnerKey, ulong currentOwnerKey)
+        {
+            if (!IsSpawned)
+            {
+                return;
             }
 
             NetLandWalls walls = FindAnyObjectByType<NetLandWalls>();
@@ -125,7 +159,7 @@ namespace Civilization.Net
                 return;
             }
 
-            if (!NetBuilder.TryGetServerHomePlacement(OwnerClientId, out _, out _, out _))
+            if (!NetBuilder.TryGetServerHomePlacement(OwnOwnerKey, out _, out _, out _))
             {
                 RejectUpgradeOnServer("Clan upgrade requires a Home.");
                 return;
@@ -138,7 +172,7 @@ namespace Civilization.Net
                 return;
             }
 
-            int ownedHexes = manager.CountOwnedBy(OwnerClientId);
+            int ownedHexes = manager.CountOwnedBy(OwnOwnerKey);
             if (!ClanUpgradePricing.CanUpgradeClanByLand(
                     _clanLevel.Value,
                     ownedHexes,
@@ -172,12 +206,12 @@ namespace Civilization.Net
             }
 
             _clanLevel.Value++;
-            Debug.Log($"Clan upgraded to level {_clanLevel.Value} for player {OwnerClientId}.", this);
+            Debug.Log($"Clan upgraded to level {_clanLevel.Value} for player {OwnOwnerKey}.", this);
         }
 
         private void RejectUpgradeOnServer(string reason)
         {
-            string message = $"Clan upgrade rejected for player {OwnerClientId}: {reason}";
+            string message = $"Clan upgrade rejected for player {OwnOwnerKey}: {reason}";
             Debug.LogWarning(message, this);
             NotifyUpgradeRejectedRpc($"Clan upgrade rejected: {reason}");
         }
@@ -217,7 +251,7 @@ namespace Civilization.Net
                 return;
             }
 
-            manager.TryRepairNearestSegment(OwnerClientId, transform.position, gatherer);
+            manager.TryRepairNearestSegment(OwnOwnerKey, transform.position, gatherer);
         }
 
         [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
@@ -237,17 +271,17 @@ namespace Civilization.Net
                 return;
             }
 
-            if (manager.TryBuyStandingHex(OwnerClientId, transform.position, gatherer, out string rejection))
+            if (manager.TryBuyStandingHex(OwnOwnerKey, transform.position, gatherer, out string rejection))
             {
                 return;
             }
 
-            NotifyBuyRejectedRpc($"Land purchase rejected for player {OwnerClientId}: {rejection}");
+            NotifyBuyRejectedRpc($"Land purchase rejected for player {OwnOwnerKey}: {rejection}");
         }
 
         private void RejectOnServer(string reason)
         {
-            string message = $"Land purchase rejected for player {OwnerClientId}: {reason}";
+            string message = $"Land purchase rejected for player {OwnOwnerKey}: {reason}";
             Debug.LogWarning(message, this);
             NotifyBuyRejectedRpc(message);
         }

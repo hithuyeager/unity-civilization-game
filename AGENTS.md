@@ -1,10 +1,22 @@
-# Agent rules (multiplayer conversion)
+# Agent rules (multiplayer)
 - Unity 6 + Netcode for GameObjects 3.3.1. Scene: Assets/Scenes/NetWorld.unity. Player: Assets/_Project/NetWorldPlayer.prefab.
-- Net code: Assets/_Project/Scripts/Net. Server decides everything; clients send [Rpc(SendTo.Server)] and read NetworkVariables/NetworkLists. Late joiners must see correct state.
-- Do ONLY the task given. No tests, test harnesses, temp files, scripts, docs or refactors.
+- Net code: Assets/_Project/Scripts/Net. Data: Assets/_Project/Data. Tests: Assets/_Project/Tests.
+- Design and numbers: docs/MASTER_PLAN.md. Read only the sections the task lists. Take values from it; do not invent them.
+- Android first: touch controls, 30 FPS on a mid-range phone.
+- Dedicated server; phones are only clients. Server code must work with no local player, camera or UI. Never require a host.
+- One server process runs one world of 10-15 players, with its own save.
+- Server decides everything; never trust client values. Clients send [Rpc(SendTo.Server)] and read NetworkVariables/NetworkLists. Late joiners must see correct state.
+- Test keys are admin commands, checked on the server.
+- Do not assume every client has every object (nearby-only sending comes later; do not build it now).
+- First map is desert only. Horses are turned off; do not delete their code.
+- Use only repo files. No web search.
+- Do ONLY the task given. No extra features, docs, temp files or refactors.
+- Put new logic in the matching system, not into the large existing classes. Plain rules go in plain C# with no scene access.
+- New components are added to prefabs and scenes by an editor setup script in Assets/_Project/Editor.
+- Do not hand edit .unity, .prefab, .asset or .meta files.
+- Tests only for plain rules (damage, XP, costs, IDs, save data). No test harness. I run the tests in Unity.
 - Never open or run Unity, never build. I compile and test myself.
-- Do not edit .unity, .prefab, .asset or .meta files. Do not change single-player behaviour.
-- Add logic to existing NetworkBehaviours. If a new component on a prefab/scene is truly required, stop and ask me.
-- Read only the listed files. For files over 300 lines, grep first and read only the matching parts. Never read Library/, docs/ARCHITECTURE.md or Tests/.
-- Copy gameplay values from the single-player code; do not invent them.
+- Single-player is frozen: do not change its behaviour or add features to it.
+- Read only the listed files. For files over 300 lines, grep first and read only the matching parts. Never read Library/ or docs/ARCHITECTURE.md. Read only the tests related to the task.
+- Give a plan first and wait for approval.
 - When done, reply with: files changed, and how to check it in 3 lines or fewer. Then stop.

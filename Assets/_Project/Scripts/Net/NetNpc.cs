@@ -1701,7 +1701,7 @@ namespace Civilization.Net
                 return false;
             }
 
-            if (monster.IsGateDisplay && monster.GateDefenseOwnerClientId == OwnerId.Value)
+            if (monster.IsGateDisplay && monster.GateDefenseOwnerKey == OwnerId.Value)
             {
                 return false;
             }
@@ -1715,7 +1715,7 @@ namespace Civilization.Net
                    player.IsSpawned &&
                    player.IsAlive &&
                    !player.IsRespawnProtected &&
-                   player.OwnerClientId != OwnerId.Value;
+                   NetPlayerIdentity.ResolveOwnerKey(player) != OwnerId.Value;
         }
 
         private bool IsGuardTargetValid()
@@ -1993,13 +1993,13 @@ namespace Civilization.Net
         /// <summary>
         /// Server-only: returns whether another player can damage this guard right now.
         /// </summary>
-        public bool ServerCanBeAttackedBy(ulong attackerClientId)
+        public bool ServerCanBeAttackedBy(ulong attackerOwnerKey)
         {
             return IsServer &&
                    IsSpawned &&
                    !IsFemale.Value &&
                    GuardAssigned.Value &&
-                   attackerClientId != OwnerId.Value &&
+                   attackerOwnerKey != OwnerId.Value &&
                    _guardHasPost &&
                    !GuardIsDown.Value &&
                    GuardHealth.Value > 0f &&
@@ -2083,7 +2083,7 @@ namespace Civilization.Net
         /// <summary>
         /// Server-only: applies player melee damage to a stationed guard.
         /// </summary>
-        public bool ServerApplyDamage(float amount, ulong attackerClientId)
+        public bool ServerApplyDamage(float amount, ulong attackerOwnerKey)
         {
             if (!IsServer || !IsSpawned || IsFemale.Value || _guardDefense == null ||
                 amount <= 0f || float.IsNaN(amount) || float.IsInfinity(amount))
@@ -2091,7 +2091,7 @@ namespace Civilization.Net
                 return false;
             }
 
-            if (attackerClientId == OwnerId.Value || !GuardAssigned.Value || !_guardHasPost || GuardIsDown.Value)
+            if (attackerOwnerKey == OwnerId.Value || !GuardAssigned.Value || !_guardHasPost || GuardIsDown.Value)
             {
                 return false;
             }

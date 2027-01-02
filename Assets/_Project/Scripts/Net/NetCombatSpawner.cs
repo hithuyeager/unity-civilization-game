@@ -385,7 +385,13 @@ namespace Civilization.Net
             }
 
             NetworkManager manager = NetworkManager.Singleton;
-            if (manager == null || !manager.IsHost || ownerId != manager.LocalClientId)
+            if (manager == null || !manager.IsHost)
+            {
+                return;
+            }
+
+            if (!NetButtons.TryGetServerOwnerKeyForClient(manager.LocalClientId, out ulong hostOwnerKey) ||
+                hostOwnerKey != ownerId)
             {
                 return;
             }
@@ -507,7 +513,7 @@ namespace Civilization.Net
                     continue;
                 }
 
-                ulong ownerId = player.OwnerClientId;
+                ulong ownerId = NetPlayerIdentity.ResolveOwnerKey(player);
                 if (!seenOwners.Add(ownerId))
                 {
                     continue;

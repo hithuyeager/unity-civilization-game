@@ -265,6 +265,7 @@ namespace Civilization.Net
         public float Energy => _energy.Value;
         public float MaxEnergyValue => MaxEnergy;
         public int ClanLevel => _landPlayer != null ? _landPlayer.ClanLevel : 1;
+        private ulong OwnOwnerKey => NetPlayerIdentity.ResolveOwnerKey(this);
 
         public void RequestSpendEnergy(float amount)
         {
@@ -795,7 +796,7 @@ namespace Civilization.Net
                 return;
             }
 
-            spawner.ServerStartTestNightRaid(OwnerClientId);
+            spawner.ServerStartTestNightRaid(OwnOwnerKey);
         }
 
         private bool TryGetOwnGateFrame(out GateFrame frame)
@@ -813,7 +814,7 @@ namespace Civilization.Net
             return NetNpc.TryGetGateFrame(
                 _gateLandManager,
                 _gateGridManager,
-                OwnerClientId,
+                OwnOwnerKey,
                 out frame);
         }
 
@@ -1135,7 +1136,7 @@ namespace Civilization.Net
                     continue;
                 }
 
-                monster.TakeDamage(DragonFireDamage, OwnerClientId);
+                monster.TakeDamage(DragonFireDamage, OwnOwnerKey);
                 damagedAnyTarget = true;
                 if (monsterDistanceSquared < nearestDistanceSquared)
                 {
@@ -1969,7 +1970,7 @@ namespace Civilization.Net
             }
 
             if (!NetBuilder.TryGetServerHomePlacement(
-                    OwnerClientId,
+                    OwnOwnerKey,
                     out Vector3 homePosition,
                     out _,
                     out _))
@@ -1997,7 +1998,7 @@ namespace Civilization.Net
             }
 
             if (!NetBuilder.TryGetServerHomePlacement(
-                    OwnerClientId,
+                    OwnOwnerKey,
                     out _,
                     out _,
                     out _))
@@ -2019,7 +2020,7 @@ namespace Civilization.Net
             }
 
             if (!IsAlive || !NetBuilder.TryGetServerHomePlacement(
-                    OwnerClientId,
+                    OwnOwnerKey,
                     out _,
                     out _,
                     out _))
@@ -2202,7 +2203,7 @@ namespace Civilization.Net
                  bossDistanceSq < nearestHostileDistanceSq))
             {
                 _lastAttackTime = Time.time;
-                nearestBoss.TakeDamage(NetCombatRules.BossDamage, OwnerClientId);
+                nearestBoss.TakeDamage(NetCombatRules.BossDamage, OwnOwnerKey);
                 return;
             }
 
@@ -2214,7 +2215,7 @@ namespace Civilization.Net
                 guardDistanceSq <= monsterDistanceSq &&
                 guardDistanceSq <= vampireDistanceSq)
             {
-                nearestGuard.ServerApplyDamage(damage, OwnerClientId);
+                nearestGuard.ServerApplyDamage(damage, OwnOwnerKey);
                 return;
             }
 
@@ -2223,7 +2224,7 @@ namespace Civilization.Net
                 vampireDistanceSq <= monsterDistanceSq &&
                 vampireDistanceSq <= guardDistanceSq)
             {
-                nearestVampire.TakeDamage(damage, OwnerClientId);
+                nearestVampire.TakeDamage(damage, OwnOwnerKey);
                 return;
             }
 
@@ -2238,14 +2239,14 @@ namespace Civilization.Net
 
             if (nearestMonster != null)
             {
-                nearestMonster.TakeDamage(damage, OwnerClientId);
+                nearestMonster.TakeDamage(damage, OwnOwnerKey);
                 return;
             }
 
             NetLandManager landManager = FindAnyObjectByType<NetLandManager>();
             if (landManager != null)
             {
-                landManager.TryDamageNearestEnemyWall(OwnerClientId, transform.position, transform.forward, damage);
+                landManager.TryDamageNearestEnemyWall(OwnOwnerKey, transform.position, transform.forward, damage);
             }
         }
 
@@ -2277,7 +2278,7 @@ namespace Civilization.Net
                 }
             }
 
-            if (target == null || target.IsFemale.Value || target.OwnerId.Value != OwnerClientId)
+            if (target == null || target.IsFemale.Value || target.OwnerId.Value != OwnOwnerKey)
             {
                 return;
             }
@@ -2299,7 +2300,7 @@ namespace Civilization.Net
             {
                 NetNpc npc = npcs[i];
                 if (npc == null || !npc.IsSpawned || npc.IsFemale.Value ||
-                    npc.OwnerId.Value != OwnerClientId || !npc.GuardAssigned.Value)
+                    npc.OwnerId.Value != OwnOwnerKey || !npc.GuardAssigned.Value)
                 {
                     continue;
                 }
@@ -2470,7 +2471,7 @@ namespace Civilization.Net
                 return false;
             }
 
-            display.ServerConfigureGateDefense(OwnerClientId);
+            display.ServerConfigureGateDefense(OwnOwnerKey);
             _gateBossDisplay = display;
             return true;
         }
@@ -2706,7 +2707,7 @@ namespace Civilization.Net
             }
 
             if (_gateLandManager != null &&
-                _gateLandManager.TryGetGateKey(OwnerClientId, out WallEdgeKey gateKey))
+                _gateLandManager.TryGetGateKey(OwnOwnerKey, out WallEdgeKey gateKey))
             {
                 innerHex = gateKey.Hex;
                 return true;
@@ -2862,7 +2863,7 @@ namespace Civilization.Net
                     continue;
                 }
 
-                if (monster.IsGateDisplay && !monster.ServerCanBeAttackedBy(OwnerClientId))
+                if (monster.IsGateDisplay && !monster.ServerCanBeAttackedBy(OwnOwnerKey))
                 {
                     continue;
                 }
@@ -2956,7 +2957,7 @@ namespace Civilization.Net
             for (int i = 0; i < npcs.Length; i++)
             {
                 NetNpc npc = npcs[i];
-                if (npc == null || !npc.IsSpawned || !npc.ServerCanBeAttackedBy(OwnerClientId))
+                if (npc == null || !npc.IsSpawned || !npc.ServerCanBeAttackedBy(OwnOwnerKey))
                 {
                     continue;
                 }
@@ -2990,7 +2991,7 @@ namespace Civilization.Net
                 if (monster != null &&
                     monster.IsSpawned &&
                     monster.IsGateDefender &&
-                    monster.GateDefenseOwnerClientId == OwnerClientId)
+                    monster.GateDefenseOwnerKey == OwnOwnerKey)
                 {
                     return monster;
                 }
@@ -3070,7 +3071,7 @@ namespace Civilization.Net
         private Vector3 ResolveRespawnPosition()
         {
             if (NetBuilder.TryGetServerHomePlacement(
-                    OwnerClientId,
+                    OwnOwnerKey,
                     out Vector3 homePosition,
                     out Quaternion homeRotation,
                     out Vector3 homeVisualSize))
@@ -3366,7 +3367,7 @@ namespace Civilization.Net
                                   Time.time < _lastActionMessageUntil;
             NetLandManager landManager = FindAnyObjectByType<NetLandManager>();
             bool homePlaced = landManager != null &&
-                              landManager.CountOwnedBy(OwnerClientId) > 0;
+                              landManager.CountOwnedBy(OwnOwnerKey) > 0;
             List<Vector3> npcHousePositions = new List<Vector3>();
             List<string> gatherResources = new List<string>();
             int guardCount = 0;
@@ -3380,7 +3381,7 @@ namespace Civilization.Net
             for (int i = 0; i < npcs.Length; i++)
             {
                 NetNpc npc = npcs[i];
-                if (npc == null || !npc.IsSpawned || npc.OwnerId.Value != OwnerClientId)
+                if (npc == null || !npc.IsSpawned || npc.OwnerId.Value != OwnOwnerKey)
                 {
                     continue;
                 }
@@ -3843,7 +3844,7 @@ namespace Civilization.Net
             {
                 NetNpc npc = npcs[i];
                 if (npc == null || !npc.IsSpawned || npc.IsFemale.Value ||
-                    npc.OwnerId.Value != OwnerClientId)
+                    npc.OwnerId.Value != OwnOwnerKey)
                 {
                     continue;
                 }

@@ -60,6 +60,7 @@ namespace Civilization.Net
 
         public bool HasStable => _hasStable.Value;
         public int OwnedHorseCount => _ownedHorseCount.Value;
+        private ulong OwnOwnerKey => NetPlayerIdentity.ResolveOwnerKey(this);
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         private static void ResetServerRegistry()
@@ -121,7 +122,7 @@ namespace Civilization.Net
             }
 
             ServerRegistry registry = EnsureServerRegistry();
-            _hasHome = registry.PlacedHomeOwners.Contains(OwnerClientId);
+            _hasHome = registry.PlacedHomeOwners.Contains(OwnOwnerKey);
         }
 
         /// <summary>
@@ -137,7 +138,7 @@ namespace Civilization.Net
             {
                 NetNpc npc = npcs[i];
                 if (npc == null || !npc.IsSpawned ||
-                    npc.OwnerId.Value != OwnerClientId ||
+                    npc.OwnerId.Value != OwnOwnerKey ||
                     npc.IsFemale.Value)
                 {
                     continue;
@@ -196,7 +197,7 @@ namespace Civilization.Net
 
             ServerRegistry registry = EnsureServerRegistry();
 
-            if (_hasHome || registry.PlacedHomeOwners.Contains(OwnerClientId))
+            if (_hasHome || registry.PlacedHomeOwners.Contains(OwnOwnerKey))
             {
                 RejectPlacement("you already placed a house.");
                 return;
@@ -256,7 +257,7 @@ namespace Civilization.Net
                 return;
             }
 
-            if (!landManager.CanClaimHexForHouse(OwnerClientId, houseHex, out string landRejection))
+            if (!landManager.CanClaimHexForHouse(OwnOwnerKey, houseHex, out string landRejection))
             {
                 RejectPlacement(landRejection);
                 return;
@@ -287,18 +288,18 @@ namespace Civilization.Net
                 return;
             }
 
-            if (!landManager.ClaimHexForHouse(OwnerClientId, houseHex, out string claimRejection))
+            if (!landManager.ClaimHexForHouse(OwnOwnerKey, houseHex, out string claimRejection))
             {
                 Debug.LogError(
-                    $"House was spawned for player {OwnerClientId}, but claiming hex {houseHex} failed: " +
+                    $"House was spawned for player {OwnOwnerKey}, but claiming hex {houseHex} failed: " +
                     claimRejection,
                     this);
             }
 
             _hasHome = true;
-            registry.PlacedHomeOwners.Add(OwnerClientId);
+            registry.PlacedHomeOwners.Add(OwnOwnerKey);
             registry.PlacedBuildings.Add(footprint);
-            registry.PlacedHomePlacements[OwnerClientId] =
+            registry.PlacedHomePlacements[OwnOwnerKey] =
                 new HomePlacement(position, rotation, homeDefinition.VisualSize);
         }
 
@@ -312,14 +313,14 @@ namespace Civilization.Net
 
             ServerRegistry registry = EnsureServerRegistry();
 
-            if (!registry.PlacedHomeOwners.Contains(OwnerClientId))
+            if (!registry.PlacedHomeOwners.Contains(OwnOwnerKey))
             {
                 RejectPlacement("A main Home is required before placing an NPC house.");
                 return;
             }
 
-            List<Vector3> ownedNpcHouses = registry.GetOrCreateNpcHouses(OwnerClientId);
-            int clanLevel = NetLandPlayer.GetServerClanLevel(OwnerClientId);
+            List<Vector3> ownedNpcHouses = registry.GetOrCreateNpcHouses(OwnOwnerKey);
+            int clanLevel = NetLandPlayer.GetServerClanLevel(OwnOwnerKey);
             if (ownedNpcHouses.Count >= clanLevel)
             {
                 RejectPlacement($"NPC house limit reached for clan level {clanLevel}.");
@@ -398,7 +399,7 @@ namespace Civilization.Net
                 return;
             }
 
-            if (!landManager.TryGetOwner(houseHex, out ulong hexOwnerId) || hexOwnerId != OwnerClientId)
+            if (!landManager.TryGetOwner(houseHex, out ulong hexOwnerId) || hexOwnerId != OwnOwnerKey)
             {
                 RejectPlacement("NPC houses must be placed on owned land.");
                 return;
@@ -432,7 +433,7 @@ namespace Civilization.Net
 
             ownedNpcHouses.Add(position);
             registry.PlacedBuildings.Add(footprint);
-            npcSpawner.SpawnNpcsForHouse(position, OwnerClientId);
+            npcSpawner.SpawnNpcsForHouse(position, OwnOwnerKey);
         }
 
         [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
@@ -445,7 +446,7 @@ namespace Civilization.Net
 
             ServerRegistry registry = EnsureServerRegistry();
 
-            if (!registry.PlacedHomeOwners.Contains(OwnerClientId))
+            if (!registry.PlacedHomeOwners.Contains(OwnOwnerKey))
             {
                 RejectPlacement("A main Home is required before placing a Stable.");
                 return;
@@ -511,7 +512,7 @@ namespace Civilization.Net
                 return;
             }
 
-            if (!landManager.TryGetOwner(stableHex, out ulong hexOwnerId) || hexOwnerId != OwnerClientId)
+            if (!landManager.TryGetOwner(stableHex, out ulong hexOwnerId) || hexOwnerId != OwnOwnerKey)
             {
                 RejectPlacement("The Stable must be placed on owned land.");
                 return;
@@ -559,7 +560,7 @@ namespace Civilization.Net
 
             ServerRegistry registry = EnsureServerRegistry();
 
-            if (!registry.TryFindNearestOwnedNpcHouse(OwnerClientId, transform.position, out Vector3 housePosition))
+            if (!registry.TryFindNearestOwnedNpcHouse(OwnOwnerKey, transform.position, out Vector3 housePosition))
             {
                 return;
             }
@@ -570,7 +571,7 @@ namespace Civilization.Net
             for (int i = 0; i < npcs.Length; i++)
             {
                 NetNpc npc = npcs[i];
-                if (npc == null || npc.OwnerId.Value != OwnerClientId)
+                if (npc == null || npc.OwnerId.Value != OwnOwnerKey)
                 {
                     continue;
                 }
@@ -758,7 +759,7 @@ namespace Civilization.Net
 
         private void RejectPlacement(string reason, bool isConfigurationError = false)
         {
-            string message = $"House placement rejected for player {OwnerClientId}: {reason}";
+            string message = $"House placement rejected for player {OwnOwnerKey}: {reason}";
             if (isConfigurationError)
             {
                 Debug.LogError(message, this);

@@ -128,7 +128,7 @@ namespace Civilization.Net
             NetworkVariableReadPermission.Everyone,
             NetworkVariableWritePermission.Server);
 
-        private readonly NetworkVariable<ulong> _gateDefenseOwnerClientId =
+        private readonly NetworkVariable<ulong> _gateDefenseOwnerKey =
             new NetworkVariable<ulong>(
                 0UL,
                 NetworkVariableReadPermission.Everyone,
@@ -208,7 +208,7 @@ namespace Civilization.Net
         public BossDefinition BossDefinition => _configuredBoss;
         public bool IsGateDisplay => _isGateDisplay.Value || _configuredGateDisplay;
         public bool IsGateDefender => IsGateDisplay && _gateDefenseActive.Value;
-        public ulong GateDefenseOwnerClientId => _gateDefenseOwnerClientId.Value;
+        public ulong GateDefenseOwnerKey => _gateDefenseOwnerKey.Value;
         public float GateDefenseHp => _hp.Value;
         public float GateDefenseMaxHp => _maxHp.Value;
         public string GateDefenseStateDisplay
@@ -453,19 +453,19 @@ namespace Civilization.Net
         /// <summary>
         /// Server-only activation of the assigned gate defender rules for this gate boss.
         /// </summary>
-        public void ServerConfigureGateDefense(ulong ownerClientId)
+        public void ServerConfigureGateDefense(ulong ownerKey)
         {
             if (!IsServer || !IsSpawned || !IsGateDisplay)
             {
                 return;
             }
 
-            if (_gateDefenseActive.Value && _gateDefenseOwnerClientId.Value == ownerClientId)
+            if (_gateDefenseActive.Value && _gateDefenseOwnerKey.Value == ownerKey)
             {
                 return;
             }
 
-            _gateDefenseOwnerClientId.Value = ownerClientId;
+            _gateDefenseOwnerKey.Value = ownerKey;
             _gateDefenseActive.Value = true;
             _gatePostPosition = transform.position;
             _gatePostRotation = transform.rotation;
@@ -480,13 +480,13 @@ namespace Civilization.Net
         /// <summary>
         /// Server-only check for whether a player may damage this defender.
         /// </summary>
-        public bool ServerCanBeAttackedBy(ulong attackerClientId)
+        public bool ServerCanBeAttackedBy(ulong attackerOwnerKey)
         {
             return IsServer &&
                    IsSpawned &&
                    IsGateDefender &&
                    IsAlive &&
-                   attackerClientId != _gateDefenseOwnerClientId.Value;
+                   attackerOwnerKey != _gateDefenseOwnerKey.Value;
         }
 
         /// <summary>
@@ -536,7 +536,7 @@ namespace Civilization.Net
                 return false;
             }
 
-            TakeDamage(amount, _gateDefenseOwnerClientId.Value);
+            TakeDamage(amount, _gateDefenseOwnerKey.Value);
             return true;
         }
 
@@ -838,7 +838,7 @@ namespace Civilization.Net
         /// <summary>
         /// Server-only damage entry point. The killer receives the monster's drop in their bag.
         /// </summary>
-        public void TakeDamage(float amount, ulong killerClientId)
+        public void TakeDamage(float amount, ulong killerOwnerKey)
         {
             if (!IsServer || !IsSpawned || _isDead || amount <= 0f ||
                 float.IsNaN(amount) || float.IsInfinity(amount))
@@ -871,14 +871,14 @@ namespace Civilization.Net
 
             if (remaining <= 0f)
             {
-                Die(killerClientId);
+                Die(killerOwnerKey);
                 return;
             }
 
             _pauseTimer = 0f;
             if (_configuredSpecies != MonsterSpecies.Dog || IsBelowFleeThreshold())
             {
-                StartFleeing(killerClientId);
+                StartFleeing(killerOwnerKey);
             }
             else
             {
@@ -887,20 +887,20 @@ namespace Civilization.Net
             }
         }
 
-        public void TakeDamageFromDefender(float amount, ulong killerClientId, NetNpc guard)
+        public void TakeDamageFromDefender(float amount, ulong killerOwnerKey, NetNpc guard)
         {
             bool canRetaliate = CanRetaliateAgainstDefender(amount);
-            TakeDamage(amount, killerClientId);
+            TakeDamage(amount, killerOwnerKey);
             if (canRetaliate && CanContinueDogRetaliation())
             {
                 RegisterDefenderAttacker(guard, null);
             }
         }
 
-        public void TakeDamageFromDefender(float amount, ulong killerClientId, NetWildMonster gateDragon)
+        public void TakeDamageFromDefender(float amount, ulong killerOwnerKey, NetWildMonster gateDragon)
         {
             bool canRetaliate = CanRetaliateAgainstDefender(amount);
-            TakeDamage(amount, killerClientId);
+            TakeDamage(amount, killerOwnerKey);
             if (canRetaliate && CanContinueDogRetaliation())
             {
                 RegisterDefenderAttacker(null, gateDragon);
@@ -940,7 +940,7 @@ namespace Civilization.Net
                    _hp.Value / _maxHp.Value <= NetCombatRules.DogFleeThreshold;
         }
 
-        private void Die(ulong killerClientId)
+        private void Die(ulong killerOwnerKey)
         {
             if (_isDead)
             {
@@ -958,7 +958,7 @@ namespace Civilization.Net
             }
             else
             {
-                AwardDrop(killerClientId);
+                AwardDrop(killerOwnerKey);
             }
 
             if (NetworkObject != null && NetworkObject.IsSpawned)
@@ -1170,25 +1170,18 @@ namespace Civilization.Net
 
         private NetPlayerCombat FindGateOwnerPlayer()
         {
-            ulong ownerClientId = _gateDefenseOwnerClientId.Value;
-            NetworkManager manager = NetworkManager.Singleton;
-            if (manager != null &&
-                manager.ConnectedClients.TryGetValue(ownerClientId, out NetworkClient client) &&
-                client != null &&
-                client.PlayerObject != null)
+            ulong ownerKey = _gateDefenseOwnerKey.Value;
+            if (ownerKey == 0UL)
             {
-                NetPlayerCombat owner = client.PlayerObject.GetComponent<NetPlayerCombat>();
-                if (owner != null)
-                {
-                    return owner;
-                }
+                return null;
             }
 
             NetPlayerCombat[] players = FindObjectsByType<NetPlayerCombat>(FindObjectsInactive.Exclude);
             for (int i = 0; i < players.Length; i++)
             {
                 NetPlayerCombat player = players[i];
-                if (player != null && player.IsSpawned && player.OwnerClientId == ownerClientId)
+                if (player != null && player.IsSpawned &&
+                    NetPlayerIdentity.ResolveOwnerKey(player) == ownerKey)
                 {
                     return player;
                 }
@@ -1366,7 +1359,7 @@ namespace Civilization.Net
             float maxDistance = GetGateMaximumHorizontalReach() + GateDefenseAttackDistance;
             float maxDistanceSquared = maxDistance * maxDistance;
             Vector3 postPosition = _gatePostPosition;
-            ulong ownerClientId = _gateDefenseOwnerClientId.Value;
+            ulong ownerKey = _gateDefenseOwnerKey.Value;
 
             NetPlayerCombat nearestPlayer = null;
             float nearestPlayerDistanceSquared = float.PositiveInfinity;
@@ -1378,7 +1371,7 @@ namespace Civilization.Net
                     !player.IsSpawned ||
                     !player.IsAlive ||
                     player.IsRespawnProtected ||
-                    player.OwnerClientId == ownerClientId)
+                    NetPlayerIdentity.ResolveOwnerKey(player) == ownerKey)
                 {
                     continue;
                 }
@@ -1404,7 +1397,7 @@ namespace Civilization.Net
                     monster == this ||
                     !monster.IsSpawned ||
                     !monster.IsAlive ||
-                    IsSameOwnerGateUnit(monster, ownerClientId))
+                    IsSameOwnerGateUnit(monster, ownerKey))
                 {
                     continue;
                 }
@@ -1477,11 +1470,11 @@ namespace Civilization.Net
             return false;
         }
 
-        private static bool IsSameOwnerGateUnit(NetWildMonster monster, ulong ownerClientId)
+        private static bool IsSameOwnerGateUnit(NetWildMonster monster, ulong ownerKey)
         {
             return monster != null &&
                    monster.IsGateDisplay &&
-                   monster.GateDefenseOwnerClientId == ownerClientId;
+                   monster.GateDefenseOwnerKey == ownerKey;
         }
 
         private bool IsGateTargetLiving()
@@ -1650,7 +1643,7 @@ namespace Civilization.Net
 
                 _gateTargetMonster.TakeDamageFromDefender(
                     attackDamage,
-                    _gateDefenseOwnerClientId.Value,
+                    _gateDefenseOwnerKey.Value,
                     this);
                 return true;
             }
@@ -1662,7 +1655,7 @@ namespace Civilization.Net
                     return false;
                 }
 
-                _gateTargetVampire.TakeDamage(attackDamage, _gateDefenseOwnerClientId.Value);
+                _gateTargetVampire.TakeDamage(attackDamage, _gateDefenseOwnerKey.Value);
                 return true;
             }
 
@@ -1741,9 +1734,9 @@ namespace Civilization.Net
             transform.localScale = _gatePostScale;
         }
 
-        private void AwardDrop(ulong killerClientId)
+        private void AwardDrop(ulong killerOwnerKey)
         {
-            NetResourceGatherer gatherer = FindKillerGatherer(killerClientId);
+            NetResourceGatherer gatherer = FindKillerGatherer(killerOwnerKey);
             if (gatherer == null)
             {
                 return;
@@ -1754,23 +1747,11 @@ namespace Civilization.Net
                 NetCombatRules.GetDropAmount(_configuredSpecies));
         }
 
-        private static NetResourceGatherer FindKillerGatherer(ulong killerClientId)
+        private static NetResourceGatherer FindKillerGatherer(ulong killerOwnerKey)
         {
-            NetworkManager manager = NetworkManager.Singleton;
-            if (manager == null)
+            if (killerOwnerKey == 0UL)
             {
                 return null;
-            }
-
-            if (manager.ConnectedClients.TryGetValue(killerClientId, out NetworkClient client) &&
-                client != null &&
-                client.PlayerObject != null)
-            {
-                NetResourceGatherer gatherer = client.PlayerObject.GetComponent<NetResourceGatherer>();
-                if (gatherer != null)
-                {
-                    return gatherer;
-                }
             }
 
             NetResourceGatherer[] gatherers =
@@ -1778,7 +1759,9 @@ namespace Civilization.Net
             for (int i = 0; i < gatherers.Length; i++)
             {
                 NetResourceGatherer gatherer = gatherers[i];
-                if (gatherer != null && gatherer.IsSpawned && gatherer.OwnerClientId == killerClientId)
+                if (gatherer != null &&
+                    gatherer.IsSpawned &&
+                    NetPlayerIdentity.ResolveOwnerKey(gatherer) == killerOwnerKey)
                 {
                     return gatherer;
                 }
@@ -2135,7 +2118,7 @@ namespace Civilization.Net
             return nearest;
         }
 
-        private void StartFleeing(ulong attackerClientId)
+        private void StartFleeing(ulong attackerOwnerKey)
         {
             _isWindingUp = false;
             _windUpRemaining = 0f;
@@ -2145,7 +2128,7 @@ namespace Civilization.Net
             _fleeTimer = NetCombatRules.FleeDuration;
 
             Vector3 threatPosition = transform.position + transform.forward * 2f;
-            NetPlayerCombat attacker = FindKillerPlayer(attackerClientId);
+            NetPlayerCombat attacker = FindKillerPlayer(attackerOwnerKey);
             if (attacker != null)
             {
                 threatPosition = attacker.transform.position;
@@ -2166,19 +2149,25 @@ namespace Civilization.Net
                 : ClampToPlayfield(transform.position + away * NetCombatRules.FleeDistance);
         }
 
-        private static NetPlayerCombat FindKillerPlayer(ulong clientId)
+        private static NetPlayerCombat FindKillerPlayer(ulong ownerKey)
         {
-            NetworkManager manager = NetworkManager.Singleton;
-            if (manager == null)
+            if (ownerKey == 0UL)
             {
                 return null;
             }
 
-            if (manager.ConnectedClients.TryGetValue(clientId, out NetworkClient client) &&
-                client != null &&
-                client.PlayerObject != null)
+            NetPlayerCombat[] players = FindObjectsByType<NetPlayerCombat>(
+                FindObjectsInactive.Exclude,
+                FindObjectsSortMode.None);
+            for (int i = 0; i < players.Length; i++)
             {
-                return client.PlayerObject.GetComponent<NetPlayerCombat>();
+                NetPlayerCombat player = players[i];
+                if (player != null &&
+                    player.IsSpawned &&
+                    NetPlayerIdentity.ResolveOwnerKey(player) == ownerKey)
+                {
+                    return player;
+                }
             }
 
             return null;

@@ -159,9 +159,9 @@ namespace Civilization.Net
         }
 
         /// <summary>
-        /// Server-only: adds gathered resources to the clan store belonging to the given client.
+        /// Server-only: adds gathered resources to the clan store belonging to the given owner key.
         /// </summary>
-        public static bool ServerAddClanItemForOwner(ulong ownerId, string itemId, int amount)
+        public static bool ServerAddClanItemForOwner(ulong ownerKey, string itemId, int amount)
         {
             NetworkManager manager = NetworkManager.Singleton;
             if (manager == null || !manager.IsListening || !manager.IsServer || manager.ShutdownInProgress)
@@ -178,7 +178,7 @@ namespace Civilization.Net
                     continue;
                 }
 
-                if (gatherer.NetworkObject.OwnerClientId != ownerId)
+                if (NetPlayerIdentity.ResolveOwnerKey(gatherer) != ownerKey)
                 {
                     continue;
                 }

@@ -127,7 +127,7 @@ namespace Civilization.Net
                 return;
             }
 
-            ApplyGateCollisionForOwner(player.OwnerClientId, player);
+            ApplyGateCollisionForOwner(NetPlayerIdentity.ResolveOwnerKey(player), player);
         }
 
         private void Subscribe()
@@ -241,7 +241,7 @@ namespace Civilization.Net
                     continue;
                 }
 
-                ApplyGateCollisionForOwner(player.OwnerClientId, player);
+                ApplyGateCollisionForOwner(NetPlayerIdentity.ResolveOwnerKey(player), player);
             }
         }
 
