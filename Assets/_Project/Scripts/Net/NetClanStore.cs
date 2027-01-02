@@ -12,6 +12,11 @@ namespace Civilization.Net
 
         private void OnGUI()
         {
+            if (!IsClient)
+            {
+                return;
+            }
+
             GUI.Label(new Rect(200f, 20f, 240f, 24f), "Clan wood: " + Wood.Value);
         }
     }

@@ -20,7 +20,10 @@ public class NetButtons : MonoBehaviour
     bool wasClient;
     bool clientConnected;
     bool intentionalStop;
+    ServerCommandLineOptions launchOptions = ServerCommandLine.Parse(null);
+    ushort serverPort = ServerCommandLine.DefaultPort;
 
+    readonly NetServerRuntime serverRuntime = new NetServerRuntime();
     readonly Dictionary<ulong, string> playerNames = new Dictionary<ulong, string>();
     readonly Dictionary<ulong, string> clientGuids = new Dictionary<ulong, string>();
     readonly HashSet<string> activeGuids = new HashSet<string>(StringComparer.Ordinal);
@@ -50,6 +53,16 @@ public class NetButtons : MonoBehaviour
         net.OnClientDisconnectCallback += OnClientDisconnected;
         net.OnTransportFailure += OnTransportFailure;
         net.OnServerStopped += OnServerStopped;
+
+        launchOptions = ServerCommandLine.Parse(Environment.GetCommandLineArgs());
+        bool autoStart = launchOptions.ServerRequested;
+#if UNITY_SERVER
+        autoStart = true;
+#endif
+        if (autoStart)
+        {
+            StartDedicatedServer(launchOptions);
+        }
     }
 
     void OnDestroy()
@@ -64,6 +77,7 @@ public class NetButtons : MonoBehaviour
             net.OnServerStopped -= OnServerStopped;
         }
 
+        serverRuntime.Restore();
         ResetServerSession();
     }
 
@@ -77,6 +91,19 @@ public class NetButtons : MonoBehaviour
         var net = NetworkManager.Singleton;
         if (net == null) return;
 
+        bool isHeadless = IsHeadless();
+        if (net.IsListening && net.IsServer && !net.IsClient)
+        {
+            if (isHeadless) return;
+            GUI.Label(new Rect(20, 20, 300, 30), "Server running, port " + serverPort);
+            if (GUI.Button(new Rect(20, 60, 150, 40), "Stop"))
+            {
+                intentionalStop = true;
+                net.Shutdown();
+            }
+            return;
+        }
+
         if (net.IsListening)
         {
             string status = net.IsServer ? "Connected (Host)" : (net.IsConnectedClient ? "Connected" : "Connecting...");
@@ -89,6 +116,8 @@ public class NetButtons : MonoBehaviour
             }
             return;
         }
+
+        if (isHeadless) return;
 
         GUI.Label(new Rect(20, 5, 150, 20), "Name (3-16 letters/digits)");
         playerName = GUI.TextField(new Rect(20, 25, 150, 30), playerName);
@@ -132,6 +161,10 @@ public class NetButtons : MonoBehaviour
                             ResetServerSession();
                             message = "Host failed to start.";
                         }
+                        else
+                        {
+                            Debug.Log($"[Net] Server started on port {Port} (host).");
+                        }
                     }
                 }
             }
@@ -163,8 +196,41 @@ public class NetButtons : MonoBehaviour
                 }
             }
         }
+#if UNITY_EDITOR
+        if (GUI.Button(new Rect(180, 170, 150, 40), "Server"))
+        {
+            StartDedicatedServer(launchOptions);
+        }
+#endif
         if (!string.IsNullOrEmpty(message))
             GUI.Label(new Rect(20, 220, 400, 30), message);
+    }
+
+    static bool IsHeadless()
+    {
+        return Application.isBatchMode ||
+               SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Null;
+    }
+
+    void StartDedicatedServer(ServerCommandLineOptions options)
+    {
+        var net = NetworkManager.Singleton;
+        if (net == null || net.IsListening) return;
+
+        wasClient = false;
+        clientConnected = false;
+        intentionalStop = false;
+        message = "";
+        if (serverRuntime.TryStart(net, options, ResetServerSession, out ushort port, out string error))
+        {
+            serverPort = port;
+            Debug.Log($"[Net] Server started on port {port}.");
+        }
+        else
+        {
+            message = error;
+            Debug.LogError("[Net] " + error);
+        }
     }
 
     UnityTransport GetTransport(NetworkManager net)
@@ -215,21 +281,29 @@ public class NetButtons : MonoBehaviour
         guid = text.Substring(separator + PayloadSeparator.Length);
     }
 
-    static void RejectConnection(NetworkManager.ConnectionApprovalResponse response, string reason)
+    static void RejectConnection(
+        NetworkManager.ConnectionApprovalResponse response,
+        ulong clientId,
+        string requestedName,
+        string reason)
     {
         response.Approved = false;
         response.CreatePlayerObject = false;
         response.Pending = false;
         response.Reason = reason;
+        string namePart = string.IsNullOrEmpty(requestedName) ? string.Empty : $" '{requestedName}'";
+        Debug.Log($"[Net] Rejected client {clientId}{namePart}: {reason}");
     }
 
     void OnConnectionApproval(
         NetworkManager.ConnectionApprovalRequest request,
         NetworkManager.ConnectionApprovalResponse response)
     {
-        if (request.ClientNetworkId == 0UL &&
-            clientGuids.TryGetValue(0UL, out _) &&
-            clientOwnerKeys.TryGetValue(0UL, out ulong hostOwnerKey) &&
+        NetworkManager net = NetworkManager.Singleton;
+        if (net != null && net.IsHost &&
+            request.ClientNetworkId == net.LocalClientId &&
+            clientGuids.TryGetValue(request.ClientNetworkId, out _) &&
+            clientOwnerKeys.TryGetValue(request.ClientNetworkId, out ulong hostOwnerKey) &&
             hostOwnerKey != PlayerIdentityRegistry.NoOwnerKey)
         {
             response.Approved = true;
@@ -241,31 +315,31 @@ public class NetButtons : MonoBehaviour
         TryParseConnectionPayload(request.Payload, out string requestedName, out string requestedGuid);
         if (!TryValidateName(requestedName, out string nameError))
         {
-            RejectConnection(response, nameError);
+            RejectConnection(response, request.ClientNetworkId, requestedName, nameError);
             return;
         }
 
         if (!PlayerGuidRules.TryNormalize(requestedGuid, out string normalizedGuid, out string guidError))
         {
-            RejectConnection(response, guidError);
+            RejectConnection(response, request.ClientNetworkId, requestedName, guidError);
             return;
         }
 
         if (activeGuids.Contains(normalizedGuid))
         {
-            RejectConnection(response, "That player identity is already connected.");
+            RejectConnection(response, request.ClientNetworkId, requestedName, "That player identity is already connected.");
             return;
         }
 
         if (IsNameTaken(requestedName, request.ClientNetworkId))
         {
-            RejectConnection(response, "That name is already connected.");
+            RejectConnection(response, request.ClientNetworkId, requestedName, "That name is already connected.");
             return;
         }
 
         if (!registry.TryGetOrCreateOwnerKey(normalizedGuid, out ulong ownerKey))
         {
-            RejectConnection(response, "That player identity is invalid.");
+            RejectConnection(response, request.ClientNetworkId, requestedName, "That player identity is invalid.");
             return;
         }
 
@@ -322,7 +396,14 @@ public class NetButtons : MonoBehaviour
     void OnClientConnected(ulong clientId)
     {
         var net = NetworkManager.Singleton;
-        if (net == null || !wasClient || net.IsServer) return;
+        if (net == null) return;
+        if (net.IsServer)
+        {
+            string joinedName = playerNames.TryGetValue(clientId, out string name) ? name : "unknown";
+            Debug.Log($"[Net] Player joined: {joinedName} (client {clientId}).");
+            return;
+        }
+        if (!wasClient || net.IsServer) return;
         clientConnected = true;
     }
 
@@ -332,6 +413,8 @@ public class NetButtons : MonoBehaviour
         if (net == null) return;
         if (net.IsServer)
         {
+            string leftName = playerNames.TryGetValue(clientId, out string name) ? name : "unknown";
+            Debug.Log($"[Net] Player left: {leftName} (client {clientId}).");
             playerNames.Remove(clientId);
             if (clientGuids.TryGetValue(clientId, out string guid))
             {
@@ -350,6 +433,7 @@ public class NetButtons : MonoBehaviour
 
     void OnServerStopped(bool wasHost)
     {
+        serverRuntime.Restore();
         ResetServerSession();
     }
 

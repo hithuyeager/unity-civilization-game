@@ -760,7 +760,7 @@ namespace Civilization.Net
 
         private void OnGUI()
         {
-            if (!IsSpawned)
+            if (!IsClient || !IsSpawned)
             {
                 return;
             }

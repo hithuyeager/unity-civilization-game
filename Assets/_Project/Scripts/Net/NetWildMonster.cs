@@ -2612,7 +2612,7 @@ namespace Civilization.Net
 
         private void OnGUI()
         {
-            if (!IsSpawned || IsGateDisplay)
+            if (!IsClient || !IsSpawned || IsGateDisplay)
             {
                 return;
             }

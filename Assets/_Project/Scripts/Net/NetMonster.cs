@@ -179,6 +179,11 @@ namespace Civilization.Net
 
         private void OnGUI()
         {
+            if (!IsClient)
+            {
+                return;
+            }
+
             GUI.Label(new Rect(200f, 50f, 240f, 24f), "Monster HP: " + Hp.Value);
         }
     }

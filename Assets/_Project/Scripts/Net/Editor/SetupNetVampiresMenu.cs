@@ -1,3 +1,4 @@
+#if UNITY_EDITOR
 using System;
 using System.IO;
 using Unity.Netcode;
@@ -296,3 +297,4 @@ namespace Civilization.Net.Editor
         }
     }
 }
+#endif

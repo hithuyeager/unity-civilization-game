@@ -3270,7 +3270,7 @@ namespace Civilization.Net
 
         private void OnGUI()
         {
-            if (!IsSpawned || !IsOwner)
+            if (!IsClient || !IsSpawned || !IsOwner)
             {
                 return;
             }
